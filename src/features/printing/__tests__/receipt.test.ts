@@ -17,7 +17,7 @@ const profile58: PrinterProfile = {
 
 const receipt: ReceiptData = {
   store: {
-    name: 'TapnTrade Demo Store',
+    name: 'TapNtrade Demo Store',
     address: '123 Main Street, Lahore',
     phone: '+92 300 1234567',
   },
@@ -357,5 +357,89 @@ describe('order totals', () => {
       { price: 0.1, quantity: 3, itemDiscountPerUnit: 0 },
     ]);
     expect(totals.total).toBe(0.3);
+  });
+});
+
+describe('a PRA tax receipt', () => {
+  // Not a real code, but its size and shape: 41 modules, as the PRA link makes.
+  const qr = Array.from({ length: 41 }, (_, y) =>
+    Array.from({ length: 41 }, (_x, x) => ((x * 7 + y * 13 + x * y) % 3 === 0 ? '1' : '0')).join(''),
+  );
+  const taxed: ReceiptData = {
+    ...receipt,
+    paymentMethod: undefined,
+    tax: 73.6,
+    taxRate: 16,
+    total: 533.6,
+    fiscal: {
+      status: 'issued',
+      environment: 'production',
+      number: '90000520261216010001',
+      usin: 'ORD-1797392818660-D21E',
+      pntn: 'P1234567-8',
+      businessName: 'Snack Fuel Foods',
+      paymentMethod: 'cash',
+      taxRate: 16,
+      error: null,
+      verifyUrl: 'https://x',
+      qr,
+    },
+  };
+
+  for (const [name, profile] of [['58mm', profile58], ['80mm', profile80]] as const) {
+    it(`carries everything PRA asks for on ${name}`, () => {
+      const text = renderReceiptText(taxed, profile);
+      for (const part of [
+        'Snack Fuel Foods', 'PNTN: P1234567-8', 'Sales tax (16%)', 'Payment: CASH',
+        'PRA Invoice No:', '90000520261216010001', '[QR CODE]', 'Scan to verify with PRA',
+      ]) {
+        expect(text).toContain(part);
+      }
+      expect(text).not.toContain('TEST');
+    });
+
+    it(`prints the QR code dot for dot on ${name}, centred and large enough to scan`, () => {
+      const bytes = buildReceipt(taxed, profile);
+      // Stitch the raster bands back into one picture.
+      const rows: Uint8Array[] = [];
+      let widthBytes = 0;
+      for (let i = 0; i < bytes.length - 8; i += 1) {
+        if (bytes[i] !== 0x1d || bytes[i + 1] !== 0x76 || bytes[i + 2] !== 0x30) continue;
+        widthBytes = bytes[i + 4] | (bytes[i + 5] << 8);
+        const height = bytes[i + 6] | (bytes[i + 7] << 8);
+        for (let y = 0; y < height; y += 1) rows.push(bytes.slice(i + 8 + y * widthBytes, i + 8 + (y + 1) * widthBytes));
+        i += 7 + widthBytes * height;
+      }
+      const paper = profile.charsPerLine * 12;
+      expect(widthBytes * 8).toBe(paper);
+
+      const scale = rows.length / (qr.length + 8);
+      expect(Number.isInteger(scale)).toBe(true);
+      expect(scale).toBeGreaterThanOrEqual(3);
+      const left = Math.floor((paper - qr.length * scale) / 2);
+      const dot = (x: number, y: number) => (rows[y][x >> 3] & (0x80 >> (x & 7)) ? '1' : '0');
+      // Read every module at its centre, and check its quiet zone is clear.
+      const read = qr.map((row, r) =>
+        [...row].map((_c, c) => dot(left + c * scale + (scale >> 1), (r + 4) * scale + (scale >> 1))).join(''),
+      );
+      expect(read).toEqual(qr);
+      for (let y = 0; y < 4 * scale; y += 1) expect(rows[y].every((b) => b === 0)).toBe(true);
+      expect(left).toBeGreaterThanOrEqual(4 * scale);
+    });
+
+    it(`says so on ${name} when the PRA number has not arrived, and marks a test twice`, () => {
+      const pending = renderReceiptText(
+        { ...taxed, fiscal: { ...taxed.fiscal!, status: 'pending', number: null, qr: null, environment: 'sandbox' } },
+        profile,
+      );
+      expect(pending.replace(/\s+/g, ' ')).toContain('PRA invoice number pending');
+      expect(pending).not.toContain('[QR CODE]');
+      expect(pending.split('TEST - NOT A TAX INVOICE')).toHaveLength(3);
+    });
+  }
+
+  it('changes nothing on a bill without tax', () => {
+    const plain = buildReceipt(receipt, profile80);
+    expect(buildReceipt({ ...receipt, taxRate: null, taxInclusive: false, fiscal: null }, profile80)).toEqual(plain);
   });
 });

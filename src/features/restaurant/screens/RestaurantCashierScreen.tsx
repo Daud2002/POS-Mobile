@@ -49,6 +49,7 @@ import {
   tipWasDropped,
   type TipMethod,
 } from '@/lib/tips';
+import { fiscalPreview, fiscalPrintWarning, reprintReason } from '@/lib/fiscal';
 import { effectiveRoleOf } from '@/lib/roles';
 import { usePrinter } from '@/features/printing/hooks/usePrinter';
 import { ShiftBar } from '@/features/shifts/components/ShiftBar';
@@ -57,12 +58,14 @@ import { tint, useTheme } from '@/theme';
 import type { CreditCustomerChoice, Decimal, RestaurantOrder, RestaurantOrderItem } from '@/api/types';
 import { useAuth } from '@/app/providers/AuthProvider';
 import { ConnectionBanner } from '../components/ConnectionBanner';
+import { FiscalBanner } from '../components/FiscalBanner';
+import { FiscalTotals, PaymentMethodPicker } from '../components/FiscalBill';
+import { useFiscalStatus } from '../hooks/useFiscalStatus';
 import { CustomerSuggestions } from '../components/CustomerSuggestions';
 import { CreditCustomerPicker } from '../components/CreditCustomerPicker';
 import { AmountReceived, SplitTipPicker } from '../components/TipEntry';
 
 /** How the money can arrive. 'partial' opens the split editor. */
-const PAYMENT_METHODS = ['cash', 'card', 'online', 'partial'] as const;
 
 type NewOrderType = 'takeaway' | 'delivery';
 
@@ -256,6 +259,15 @@ export function RestaurantCashierScreen() {
   const [composerCharge, setComposerCharge] = useState(String(DEFAULT_DELIVERY_CHARGE));
   const [creating, setCreating] = useState(false);
 
+  /**
+   * PRA reporting. Where it is on, the sales tax depends on how the customer
+   * pays, so the till asks BEFORE it prints — for a new order too. Both start
+   * unchosen: a default would be printed on tax invoices without anyone
+   * having asked the customer.
+   */
+  const { status: fiscal, refresh: refreshFiscal, retry: retryFiscal, retrying: retryingFiscal } = useFiscalStatus();
+  const [composerMethod, setComposerMethod] = useState('');
+
   const ordersQuery = useQuery({
     queryKey: queryKeys.restaurantOrders('open'),
     queryFn: () =>
@@ -389,6 +401,7 @@ export function RestaurantCashierScreen() {
     setCustomerField(null);
     setComposerDiscount('');
     setComposerCharge(String(DEFAULT_DELIVERY_CHARGE));
+    setComposerMethod('');
   };
 
   /**
@@ -423,6 +436,7 @@ export function RestaurantCashierScreen() {
         discountValue: discountValue ?? undefined,
         deliveryCharge: orderType === 'delivery' ? parseChargeInput(composerCharge) : undefined,
         printBill: !asDraft,
+        paymentMethod: fiscal.enabled && !asDraft ? composerMethod : undefined,
       });
       toast.success(
         asDraft
@@ -431,6 +445,11 @@ export function RestaurantCashierScreen() {
             ? 'Order sent to kitchen — printing the bill'
             : 'Order placed — printing the bill',
       );
+      const warning = asDraft ? null : fiscalPrintWarning(order);
+      if (warning) {
+        toast.warning(warning);
+        refreshFiscal();
+      }
       resetComposer();
       refresh();
       if (!asDraft && hasPrinter) {
@@ -441,6 +460,8 @@ export function RestaurantCashierScreen() {
       }
     } catch (error: any) {
       toast.error(error?.message ?? 'Failed to create order');
+      // PRA reporting may have just been switched on for this restaurant.
+      refreshFiscal();
     } finally {
       setCreating(false);
     }
@@ -470,7 +491,41 @@ export function RestaurantCashierScreen() {
     [discountText, previewSubtotal],
   );
   const chargePreview = isDelivery ? parseChargeInput(deliveryChargeText) : 0;
-  const billTotal = orderTotal(previewSubtotal, discountPreview, chargePreview, selected?.orderType);
+
+  /** The bill on screen line by line, which is how its tax is worked out. */
+  const taxableBill = useMemo(
+    () => ({
+      lines: [
+        ...(selected?.items ?? []).map(
+          (i) => toNumber(i.unitPrice) * Math.max(toNumber(i.quantity) - (removals[i.id] ?? 0), 0),
+        ),
+        ...additions.map((l) => l.price * l.quantity),
+      ],
+      discount: discountPreview,
+      deliveryCharge: chargePreview,
+    }),
+    [selected, removals, additions, discountPreview, chargePreview],
+  );
+  const billTotal =
+    fiscalPreview(fiscal, paymentMethod, taxableBill)?.total ??
+    orderTotal(previewSubtotal, discountPreview, chargePreview, selected?.orderType);
+  /** What goes on credit. An unprinted one is reported to PRA as cash, whatever is picked. */
+  const creditTotal = billPrinted
+    ? toNumber(selected?.total)
+    : fiscalPreview(fiscal, 'cash', taxableBill)?.total ?? billTotal;
+
+  /** Why the printed bill cannot be paid as it is. Always null without PRA reporting. */
+  const mustReprint = reprintReason(fiscal, selected, paymentMethod, billStale);
+  /** PRA reporting is on and nobody has said how this customer pays. */
+  const needsMethod = fiscal.enabled && !!selected && !paymentMethod;
+
+  /**
+   * The status arrives a moment after the screen does. An order opened in
+   * that moment carries the usual "cash", which nobody chose: ask for it.
+   */
+  useEffect(() => {
+    if (fiscal.enabled && selected) setPaymentMethod(selected.fiscal?.paymentMethod ?? '');
+  }, [fiscal.enabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasItemChanges = additions.length > 0 || Object.values(removals).some((q) => q > 0);
   const remainingCount = (selected?.items ?? []).reduce(
@@ -541,7 +596,9 @@ export function RestaurantCashierScreen() {
     setDeliveryChargeText(
       order.orderType === 'delivery' ? String(toNumber(order.deliveryCharge)) : '',
     );
-    setPaymentMethod('cash');
+    // A bill reported to PRA opens as it was printed; one not printed yet has
+    // to be asked. Everywhere else, cash is simply the usual answer.
+    setPaymentMethod(fiscal.enabled ? order.fiscal?.paymentMethod ?? '' : 'cash');
     setSplit(EMPTY_SPLIT_TEXT);
     setReceivedText('');
     setTipMethod(null);
@@ -596,8 +653,16 @@ export function RestaurantCashierScreen() {
    * returns. Throws when the server refuses.
    */
   const printOrderBill = async (order: RestaurantOrder) => {
-    const bill = await restaurantApi.printBill(order.id, billFigures(order.orderType));
+    const bill = await restaurantApi.printBill(order.id, {
+      ...billFigures(order.orderType),
+      ...(fiscal.enabled ? { paymentMethod } : {}),
+    });
     await printPaper(bill);
+    const warning = fiscalPrintWarning(bill);
+    if (warning) {
+      toast.warning(warning);
+      refreshFiscal();
+    }
     setSelected(bill);
     setBillStale(false);
     refresh();
@@ -612,6 +677,7 @@ export function RestaurantCashierScreen() {
       toast.success(billPrinted ? 'Bill reprinted' : 'Bill printed — mark it paid once the money is in');
     } catch (error: any) {
       toast.error(error?.message ?? 'Failed to print the bill');
+      refreshFiscal();
     } finally {
       setPrinting(false);
     }
@@ -752,6 +818,7 @@ export function RestaurantCashierScreen() {
       refresh();
     } catch (error: any) {
       toast.error(error?.message ?? 'Failed to mark the order paid');
+      refreshFiscal();
       // The owner may have just changed which tips are recorded: re-read the
       // switches so the box matches what the server will accept.
       if (plan.tip > 0) void refreshProfile();
@@ -933,6 +1000,7 @@ export function RestaurantCashierScreen() {
     <Screen scrollable refreshing={ordersQuery.isRefetching} onRefresh={refresh} width="full">
       <View style={{ gap: theme.spacing.md }}>
         <ConnectionBanner connected={connected} />
+        <FiscalBanner status={fiscal} onRetry={retryFiscal} retrying={retryingFiscal} />
         {/* Only while it blocks the till: the open drawer itself lives on the My Shift tab. */}
         {tillBlocked && !shiftQuery.isLoading ? <ShiftBar /> : null}
         <View style={styles.headerRow}>
@@ -1005,7 +1073,7 @@ export function RestaurantCashierScreen() {
         title={selected ? (creditMode ? 'Add to credit sales' : orderDestination(selected)) : ''}
         description={
           selected && creditMode
-            ? `${orderLabel(selected)} · ${format(billPrinted ? toNumber(selected.total) : billTotal)} goes on the customer's account. Nothing is collected now — mark it paid from the Credit tab when they pay.`
+            ? `${orderLabel(selected)} · ${format(creditTotal)} goes on the customer's account. Nothing is collected now — mark it paid from the Credit tab when they pay.`
             : selected
             ? `${orderLabel(selected)} · ${orderStatusLabel(orderDisplayStatus(selected))}${
                 toNumber(selected.reprintCount) > 0 ? ` · reprinted ×${toNumber(selected.reprintCount)}` : ''
@@ -1042,7 +1110,7 @@ export function RestaurantCashierScreen() {
                 <Button
                   onPress={() => saveAndPrint(true)}
                   loading={sendingToKitchen === true}
-                  disabled={!hasItemChanges || tillBlocked || saving || printing}
+                  disabled={!hasItemChanges || tillBlocked || saving || printing || needsMethod}
                   icon={<ChefHat size={16} color={theme.colors.primaryForeground} />}
                   label="Send to kitchen & print bill"
                 />
@@ -1050,7 +1118,7 @@ export function RestaurantCashierScreen() {
                   variant="outline"
                   onPress={() => saveAndPrint(false)}
                   loading={sendingToKitchen === false}
-                  disabled={!hasItemChanges || tillBlocked || saving || printing}
+                  disabled={!hasItemChanges || tillBlocked || saving || printing || needsMethod}
                   icon={<Printer size={16} color={theme.colors.foreground} />}
                   label="Print bill & update"
                 />
@@ -1071,21 +1139,27 @@ export function RestaurantCashierScreen() {
               */
               <View style={{ flex: 1, gap: theme.spacing.sm }}>
                 <Button
-                  variant={billPrinted && !billStale ? 'outline' : 'primary'}
+                  variant={billPrinted && !billStale && !mustReprint ? 'outline' : 'primary'}
                   onPress={printBill}
                   loading={printing}
-                  disabled={settling || selected.orderStatus === 'draft' || tillBlocked}
+                  disabled={settling || selected.orderStatus === 'draft' || tillBlocked || needsMethod}
                   icon={
                     <Printer
                       size={16}
                       color={
-                        billPrinted && !billStale
+                        billPrinted && !billStale && !mustReprint
                           ? theme.colors.foreground
                           : theme.colors.primaryForeground
                       }
                     />
                   }
-                  label={billPrinted ? 'Reprint bill' : 'Print bill'}
+                  label={
+                    mustReprint && paymentMethod
+                      ? `Reprint for ${paymentMethodLabel(paymentMethod)}`
+                      : billPrinted
+                        ? 'Reprint bill'
+                        : 'Print bill'
+                  }
                 />
                 <Button
                   onPress={markPaid}
@@ -1093,6 +1167,8 @@ export function RestaurantCashierScreen() {
                   disabled={
                     printing ||
                     !billPrinted ||
+                    // The paper says another tax than this payment would be charged.
+                    !!mustReprint ||
                     // A split that does not add up, or less received than the bill.
                     !plan.body ||
                     // The server rejects this too; disabling here is only so the
@@ -1276,11 +1352,34 @@ export function RestaurantCashierScreen() {
                   <Text variant="body">{format(chargePreview)}</Text>
                 </View>
               )}
-              <View style={styles.itemRow}>
-                <Text variant="bodySemibold">Total</Text>
-                <Text variant="bodySemibold">{format(billTotal)}</Text>
-              </View>
+              {fiscal.enabled ? (
+                <FiscalTotals status={fiscal} method={paymentMethod} bill={taxableBill} format={format} />
+              ) : (
+                <View style={styles.itemRow}>
+                  <Text variant="bodySemibold">Total</Text>
+                  <Text variant="bodySemibold">{format(billTotal)}</Text>
+                </View>
+              )}
             </View>
+
+            {/* Asked before printing, because the tax on the paper depends on it. */}
+            {fiscal.enabled && selected.orderStatus !== 'draft' && (
+              <View style={{ gap: theme.spacing.sm }}>
+                <Text variant="caption">Customer is paying by</Text>
+                <PaymentMethodPicker
+                  value={paymentMethod}
+                  onChange={choosePaymentMethod}
+                  disabled={printing || settling || saving}
+                />
+                {needsMethod ? (
+                  <Text variant="caption" style={{ color: theme.colors.warning }}>
+                    Choose how the customer is paying first. The sales tax on the bill depends on it.
+                  </Text>
+                ) : mustReprint ? (
+                  <Text variant="caption" style={{ color: theme.colors.warning }}>{mustReprint}</Text>
+                ) : null}
+              </View>
+            )}
 
             <Input
               label="Discount"
@@ -1312,22 +1411,14 @@ export function RestaurantCashierScreen() {
               </View>
             )}
 
-            {billPrinted && !editing && (
+            {billPrinted && !editing && !mustReprint && (
               <View style={{ gap: theme.spacing.sm }}>
-                <Text variant="caption">Paid by</Text>
-                <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
-                  {PAYMENT_METHODS.map((method) => (
-                    <Pressable
-                      key={method}
-                      onPress={() => choosePaymentMethod(method)}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: paymentMethod === method }}
-                      style={pill(paymentMethod === method)}
-                    >
-                      <Text variant="caption">{paymentMethodLabel(method)}</Text>
-                    </Pressable>
-                  ))}
-                </View>
+                {!fiscal.enabled && (
+                  <>
+                    <Text variant="caption">Paid by</Text>
+                    <PaymentMethodPicker value={paymentMethod} onChange={choosePaymentMethod} />
+                  </>
+                )}
 
                 {/*
                   The owner records tips for this method: ask what was
@@ -1475,7 +1566,7 @@ export function RestaurantCashierScreen() {
             <Button
               onPress={() => createOrder(false)}
               loading={creating}
-              disabled={!cart.length || tillBlocked}
+              disabled={!cart.length || tillBlocked || (fiscal.enabled && !composerMethod)}
               icon={<Printer size={16} color={theme.colors.primaryForeground} />}
               label={cartNeedsKitchen ? 'Send to kitchen & print bill' : 'Place order & print bill'}
             />
@@ -1488,6 +1579,11 @@ export function RestaurantCashierScreen() {
             {tillBlocked && (
               <Text variant="caption" style={{ color: theme.colors.warning }}>
                 Open your shift first — new orders are counted against your drawer.
+              </Text>
+            )}
+            {fiscal.enabled && cart.length > 0 && !composerMethod && !tillBlocked && (
+              <Text variant="caption" style={{ color: theme.colors.warning }}>
+                Choose how the customer is paying first. The sales tax on the bill depends on it.
               </Text>
             )}
             {cart.length > 0 && !cartNeedsKitchen && (
@@ -1597,10 +1693,27 @@ export function RestaurantCashierScreen() {
                 <Text variant="body">{format(cartCharge)}</Text>
               </View>
             )}
-            <View style={styles.itemRow}>
-              <Text variant="bodySemibold">Total</Text>
-              <Text variant="bodySemibold">{format(cartTotal)}</Text>
-            </View>
+            {fiscal.enabled ? (
+              <>
+                <FiscalTotals
+                  status={fiscal}
+                  method={composerMethod}
+                  bill={{
+                    lines: cart.map((l) => l.price * l.quantity),
+                    discount: cartDiscount,
+                    deliveryCharge: cartCharge,
+                  }}
+                  format={format}
+                />
+                <Text variant="caption">Customer is paying by</Text>
+                <PaymentMethodPicker value={composerMethod} onChange={setComposerMethod} disabled={creating} />
+              </>
+            ) : (
+              <View style={styles.itemRow}>
+                <Text variant="bodySemibold">Total</Text>
+                <Text variant="bodySemibold">{format(cartTotal)}</Text>
+              </View>
+            )}
           </View>
         )}
       </Sheet>

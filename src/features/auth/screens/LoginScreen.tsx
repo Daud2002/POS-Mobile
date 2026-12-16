@@ -20,6 +20,7 @@ import { Text } from '@/components/ui/Text';
 import { serverLabel } from '@/lib/connection/qr';
 import { useConnection } from '@/lib/connection/useConnection';
 import { openWhatsApp } from '@/lib/contact';
+import { PRIVACY_URL, openPage } from '@/lib/legal';
 import { useLayout } from '@/hooks/useLayout';
 import { CONTENT_WIDTH } from '@/lib/responsive';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -110,7 +111,7 @@ export function LoginScreen() {
                   color="mutedForeground"
                   style={{ marginTop: theme.spacing.xs }}
                 >
-                  Sign in to your TapnTrade account
+                  Sign in to your TapNtrade account
                 </Text>
               </View>
 
@@ -209,8 +210,15 @@ export function LoginScreen() {
               size="sm"
               icon={<MessageCircle size={16} color={theme.colors.primary} />}
               onPress={() =>
-                openWhatsApp('Hello! I would like to test the TapNtrade POSCloud app.')
+                openWhatsApp('Hello! I would like to test the TapNtrade app.')
               }
+              style={{ alignSelf: 'center' }}
+            />
+            <Button
+              label="Privacy policy"
+              variant="ghost"
+              size="sm"
+              onPress={() => void openPage(PRIVACY_URL)}
               style={{ alignSelf: 'center' }}
             />
           </View>

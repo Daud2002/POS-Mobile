@@ -55,7 +55,7 @@ export function BrandHeader() {
           marginTop: theme.spacing.lg,
         }}
       >
-        TapnTrade
+        TapNtrade
       </Text>
       <Text variant="small" style={{ color: '#FFFFFF99' }} align="center">
         Cloud point of sale for every counter

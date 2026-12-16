@@ -87,7 +87,7 @@ export function CertificateHelp({ setupUrl, caSha256, onRetry, retrying }: Certi
 
       <Text variant="caption" color="mutedForeground">
         {ios
-          ? 'Already done? Check this phone is on the shop Wi-Fi, and that Settings → TapnTrade → Local Network is on.'
+          ? 'Already done? Check this phone is on the shop Wi-Fi, and that Settings → TapNtrade → Local Network is on.'
           : 'Already done? Check this phone is on the shop Wi-Fi.'}
       </Text>
 

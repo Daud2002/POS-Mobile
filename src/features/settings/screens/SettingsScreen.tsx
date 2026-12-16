@@ -8,8 +8,11 @@ import {
   Moon,
   Printer,
   Server,
+  ShieldCheck,
   Sun,
+  UserX,
 } from 'lucide-react-native';
+import Constants from 'expo-constants';
 import { useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 
@@ -17,6 +20,7 @@ import { RootStackParamList } from '@/app/navigation/types';
 import { useAuth } from '@/app/providers/AuthProvider';
 import { serverLabel } from '@/lib/connection/qr';
 import { useConnection } from '@/lib/connection/useConnection';
+import { DELETE_ACCOUNT_URL, PRIVACY_URL, openPage } from '@/lib/legal';
 import { effectiveRoleOf } from '@/lib/roles';
 import { assetUrl } from '@/api/client';
 import { Screen } from '@/components/layout/Screen';
@@ -233,6 +237,34 @@ export function SettingsScreen() {
             style={{ marginTop: theme.spacing.lg }}
           />
         </Card>
+      </View>
+
+      <View style={{ gap: theme.spacing.md }}>
+        <Text variant="overline" color="mutedForeground">
+          About
+        </Text>
+        <Card padding="none">
+          <SettingsRow
+            icon={<ShieldCheck size={18} color={theme.colors.info} />}
+            color={theme.colors.info}
+            label="Privacy policy"
+            description="What TapNtrade stores, and why"
+            divided
+            onPress={() => void openPage(PRIVACY_URL)}
+            trailing={<ChevronRight size={18} color={theme.colors.mutedForeground} />}
+          />
+          <SettingsRow
+            icon={<UserX size={18} color={theme.colors.destructive} />}
+            color={theme.colors.destructive}
+            label="Delete account"
+            description="How to have your account and data removed"
+            onPress={() => void openPage(DELETE_ACCOUNT_URL)}
+            trailing={<ChevronRight size={18} color={theme.colors.mutedForeground} />}
+          />
+        </Card>
+        <Text variant="caption" color="mutedForeground" align="center">
+          TapNtrade {Constants.expoConfig?.version ?? ''}
+        </Text>
       </View>
 
       <Button

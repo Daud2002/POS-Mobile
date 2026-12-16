@@ -110,6 +110,18 @@ export class EscPosBuilder {
     return this;
   }
 
+  /**
+   * A QR code, centred, from its rows of 0 and 1. About 28 mm across, and
+   * never under 3 dots a module: a phone camera cannot read smaller ones off
+   * thermal paper.
+   */
+  qr(rows: string[]): this {
+    const dots = this.width * DOTS_PER_CELL;
+    const scale = Math.max(3, Math.floor((dots * 0.39) / rows.length));
+    this.chunks.push(...Cmd.qr(rows, dots, scale));
+    return this;
+  }
+
   /** A full-width rule, e.g. `--------------------------------`. */
   divider(char = '-'): this {
     return this.line(char.repeat(this.width));

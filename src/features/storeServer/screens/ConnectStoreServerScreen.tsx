@@ -241,7 +241,7 @@ export function ConnectStoreServerScreen() {
               {registered ? 'Connect again' : 'Connect to the store server'}
             </Text>
             <Text variant="small" color="mutedForeground" style={{ marginTop: theme.spacing.xxs }}>
-              The store server is the TapnTrade program on the cashier PC. It keeps the shop working
+              The store server is the TapNtrade program on the cashier PC. It keeps the shop working
               without internet. On the PC, open it to see its QR code.
             </Text>
           </View>

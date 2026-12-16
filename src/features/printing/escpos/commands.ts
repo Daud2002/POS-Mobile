@@ -74,6 +74,45 @@ export const Cmd = {
     return out;
   },
 
+  /**
+   * GS v 0 — a QR code as a raster bit image, centred on the paper.
+   *
+   * Drawn rather than asked for with the printer's own QR command, which many
+   * of the cheap Bluetooth printers these phones pair with do not have. Each
+   * module is a square of whole dots, with the four modules of clear paper
+   * the standard wants above and below. Sent in bands: a small printer's
+   * buffer cannot take the whole picture at once.
+   */
+  qr(rows: string[], widthDots: number, scale: number): Uint8Array[] {
+    const widthBytes = Math.ceil(widthDots / 8);
+    const left = Math.max(0, Math.floor((widthDots - rows.length * scale) / 2));
+    const quiet = '0'.repeat(rows.length);
+    const padded = [...Array(4).fill(quiet), ...rows, ...Array(4).fill(quiet)];
+
+    const lines = padded.map((row) => {
+      const line = new Uint8Array(widthBytes);
+      for (let c = 0; c < row.length; c += 1) {
+        if (row[c] !== '1') continue;
+        for (let x = left + c * scale; x < left + (c + 1) * scale; x += 1) line[x >> 3] |= 0x80 >> (x & 7);
+      }
+      return line;
+    });
+
+    const bands: Uint8Array[] = [];
+    const perBand = Math.max(1, Math.floor(96 / scale));
+    for (let at = 0; at < lines.length; at += perBand) {
+      const part = lines.slice(at, at + perBand);
+      const height = part.length * scale;
+      const out = new Uint8Array(8 + widthBytes * height);
+      out.set([GS, 0x76, 0x30, 0, widthBytes & 0xff, widthBytes >> 8, height & 0xff, height >> 8]);
+      part.forEach((line, r) => {
+        for (let y = 0; y < scale; y += 1) out.set(line, 8 + (r * scale + y) * widthBytes);
+      });
+      bands.push(out);
+    }
+    return bands;
+  },
+
   /** ESC 3 n — set line spacing to n dots (default is 30–34). */
   lineSpacing(dots: number): Uint8Array {
     return Uint8Array.from([ESC, 0x33, Math.max(0, Math.min(255, dots))]);

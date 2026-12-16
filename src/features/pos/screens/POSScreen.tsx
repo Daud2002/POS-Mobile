@@ -164,7 +164,9 @@ export function POSScreen() {
           // gives it a fresh layout when a tablet is turned.
           key={columns}
           numColumns={columns}
-          columnWrapperStyle={{ gap: theme.spacing.md }}
+          // Throws on a single column, which a tablet has for the moment
+          // before the grid is measured.
+          columnWrapperStyle={columns > 1 ? { gap: theme.spacing.md } : undefined}
           contentContainerStyle={{
             padding: theme.spacing.lg,
             gap: theme.spacing.md,

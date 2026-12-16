@@ -50,6 +50,9 @@ export const queryKeys = {
 
   store: (id: string) => ['store', id] as const,
 
+  /** Not under 'restaurant': every order event would refetch it. */
+  fiscalStatus: () => ['fiscal', 'status'] as const,
+
   // Restaurant. Socket events invalidate these rather than refetching blindly.
   restaurantTables: () => ['restaurant', 'tables'] as const,
   restaurantOrders: (filter?: string) => ['restaurant', 'orders', filter ?? 'all'] as const,

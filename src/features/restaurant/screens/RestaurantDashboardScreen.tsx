@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   DollarSign,
+  Landmark,
   Package,
   Percent,
   PiggyBank,
@@ -222,6 +223,17 @@ export function RestaurantDashboardScreen() {
             tone="accent"
             loading={reportQuery.isLoading}
           />
+          {/* Only at restaurants that charge it: money held for the government. */}
+          {toNumber(report?.taxTotal) > 0 ? (
+            <StatCard
+              title="Sales tax collected"
+              subtitle="owed to PRA, not in revenue"
+              value={format(toNumber(report?.taxTotal))}
+              icon={<Landmark size={18} color={theme.colors.info} />}
+              tone="info"
+              loading={reportQuery.isLoading}
+            />
+          ) : null}
         </StatRow>
 
         {/*

@@ -28,6 +28,18 @@ interface StatCardProps {
 }
 
 /**
+ * Steps the figure down as it gets longer. A phone's card holds about eight
+ * digits at full size, and "Rs86750…." is not a figure anyone can use.
+ * `adjustsFontSizeToFit` then covers large system fonts and longer currencies.
+ */
+function sizeToFit(value: string): { fontSize: number; lineHeight: number } | undefined {
+  if (value.length <= 8) return undefined;
+  if (value.length <= 10) return { fontSize: 22, lineHeight: 34 };
+  if (value.length <= 12) return { fontSize: 18, lineHeight: 34 };
+  return { fontSize: 15, lineHeight: 34 };
+}
+
+/**
  * Dashboard KPI card. The icon chip takes a per-stat tone (info blue for
  * orders, violet for products, amber for low stock…) so a row of four stats
  * doesn't read as one undifferentiated block of green.
@@ -96,8 +108,10 @@ export function StatCard({
       ) : (
         <Text
           variant="display"
-          style={{ marginTop: theme.spacing.md, color: valueColor }}
+          style={{ marginTop: theme.spacing.md, color: valueColor, ...sizeToFit(value) }}
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.6}
         >
           {value}
         </Text>

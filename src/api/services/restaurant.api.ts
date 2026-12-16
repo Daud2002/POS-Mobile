@@ -1,3 +1,4 @@
+import type { FiscalStatus } from '@/lib/fiscal';
 import type { SettleBody } from '@/lib/tips';
 
 import { apiClient, query } from '../client';
@@ -133,9 +134,21 @@ export const restaurantApi = {
       discountType?: 'amount' | 'percent' | null;
       discountValue?: number | null;
       deliveryCharge?: number | null;
+      /** How the customer will pay. Needed where tax depends on it; a plain reprint may leave it out. */
+      paymentMethod?: string;
     },
   ) {
     return apiClient.post<RestaurantOrder>(`/restaurant/orders/${id}/print-bill`, body);
+  },
+
+  /** Whether this restaurant reports to PRA, at what rates, and whether PRA is answering. */
+  fiscalStatus() {
+    return apiClient.get<FiscalStatus>('/restaurant/fiscal/status');
+  },
+
+  /** Sends every unsent PRA invoice now, refused ones included. */
+  retryFiscal() {
+    return apiClient.post<FiscalStatus>('/restaurant/fiscal/retry', {});
   },
 
   /**

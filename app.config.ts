@@ -2,7 +2,7 @@ import type { ExpoConfig } from 'expo/config';
 
 /** Shared by the infoPlist and the expo-camera plugin, which writes the same key. */
 const CAMERA_PURPOSE =
-  "TapnTrade uses the camera to scan product barcodes and your shop's setup QR code.";
+  "TapNtrade uses the camera to scan product barcodes and your shop's setup QR code.";
 
 const LOCAL_NETWORK_PURPOSE =
   "TapNtrade connects to your shop's store server on the local Wi-Fi.";
@@ -15,7 +15,7 @@ const LOCAL_NETWORK_PURPOSE =
  *   npx expo prebuild --clean && npx expo run:android
  */
 const config: ExpoConfig = {
-  name: 'TapnTrade',
+  name: 'TapNtrade',
   slug: 'tapntrade',
   version: '1.0.0',
   orientation: 'portrait',
@@ -33,7 +33,7 @@ const config: ExpoConfig = {
       // Android-only — iOS requires MFi certification, which generic ESC/POS
       // printers do not have. See PrinterSetupScreen for the platform gating.
       NSBluetoothAlwaysUsageDescription:
-        'TapnTrade connects to your Bluetooth receipt printer to print sales receipts.',
+        'TapNtrade connects to your Bluetooth receipt printer to print sales receipts.',
       NSCameraUsageDescription: CAMERA_PURPOSE,
       /**
        * Staff phones talk to the shop's store server on the cashier PC over
@@ -65,8 +65,22 @@ const config: ExpoConfig = {
       // Android 11 and below
       'android.permission.BLUETOOTH',
       'android.permission.BLUETOOTH_ADMIN',
-      'android.permission.ACCESS_FINE_LOCATION',
+      // Location is added by plugins/withReleasePermissions, for Android 11
+      // and below only.
       'android.permission.CAMERA',
+    ],
+    /**
+     * Added by libraries and templates, used by nothing in this app. Each one
+     * is a question on Google Play's review forms, and a reason for a shop
+     * owner to distrust the install screen.
+     */
+    blockedPermissions: [
+      'android.permission.RECORD_AUDIO',
+      'android.permission.SYSTEM_ALERT_WINDOW',
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+      'android.permission.READ_EXTERNAL_STORAGE',
+      'android.permission.WRITE_EXTERNAL_STORAGE',
     ],
   },
 
@@ -84,7 +98,16 @@ const config: ExpoConfig = {
     'expo-sharing',
     // The kitchen bell. A native module: the dev client and store builds have
     // to be rebuilt after adding it.
-    'expo-audio',
+    [
+      'expo-audio',
+      {
+        // It only plays the bell, and only while the kitchen screen is open:
+        // no microphone, and no background service.
+        recordAudioAndroid: false,
+        microphonePermission: false,
+        enableBackgroundPlayback: false,
+      },
+    ],
     [
       'expo-splash-screen',
       {
@@ -99,6 +122,9 @@ const config: ExpoConfig = {
         imageWidth: 16,
       },
     ],
+    // Listed BEFORE the Bluetooth plugin so that it runs after it (Expo applies
+    // manifest changes last-to-first) and can cap the location it adds.
+    './plugins/withReleasePermissions',
     [
       'react-native-ble-plx',
       {

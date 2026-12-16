@@ -2,7 +2,7 @@
  * Expo config plugin: let the Android app trust certificate authorities the
  * user installed on the phone, not only the system ones.
  *
- * Why: a shop's store server (the TapnTrade server on the cashier PC) serves
+ * Why: a shop's store server (the TapNtrade server on the cashier PC) serves
  * HTTPS with a certificate signed by that shop's own CA, which staff install
  * once per phone. Since Android 7 apps ignore user-installed CAs unless their
  * network security config opts in, so without this the app could never reach

@@ -1,6 +1,8 @@
 import { formatCurrency } from '@/lib/currencies';
 import { receiptDate, timeLabel } from '@/lib/date';
+import { fiscalLines, taxLabel } from '@/lib/fiscal';
 import { orderNumberLabel } from '@/lib/format';
+import { paymentMethodLabel } from '@/lib/payment';
 
 import { ReceiptData } from '../templates/receipt.template';
 
@@ -11,6 +13,17 @@ function escapeHtml(value: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+/** The QR code as one SVG path, so it stays sharp at whatever size it prints. */
+function qrSvg(rows: string[]): string {
+  let path = '';
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x += 1) if (row[x] === '1') path += `M${x} ${y}h1v1h-1z`;
+  });
+  const size = rows.length;
+  // Four clear modules all round: the quiet zone the standard asks for.
+  return `<svg viewBox="-4 -4 ${size + 8} ${size + 8}" width="150" height="150" shape-rendering="crispEdges"><path d="${path}" fill="#000"/></svg>`;
 }
 
 /**
@@ -45,6 +58,24 @@ export function receiptToHtml(data: ReceiptData): string {
         ${discountRow}`;
     })
     .join('');
+
+  const fiscal = data.fiscal ? fiscalLines(data.fiscal) : null;
+  const testMark = fiscal?.test ? `<div class="reprint">*** ${fiscal.test} ***</div>` : '';
+  const taxed = data.taxRate !== null && data.taxRate !== undefined;
+  const fiscalHtml =
+    data.fiscal && fiscal
+      ? `
+  <div class="center">
+    <div class="muted">${escapeHtml(fiscal.invoiceNo)}</div>
+    ${data.fiscal.number ? `<div>PRA Invoice No:<br><strong>${escapeHtml(data.fiscal.number)}</strong></div>` : ''}
+    ${fiscal.pending ? `<div><strong>${escapeHtml(fiscal.pending)}</strong></div>` : ''}
+    ${data.fiscal.qr?.length ? `${qrSvg(data.fiscal.qr)}<div class="muted">Scan to verify with PRA</div>` : ''}
+    ${testMark}
+  </div>
+
+  <div class="rule"></div>
+`
+      : '';
 
   return `<!DOCTYPE html>
 <html>
@@ -94,7 +125,10 @@ export function receiptToHtml(data: ReceiptData): string {
     <h1>${escapeHtml(data.store.name.toUpperCase())}</h1>
     ${data.store.address ? `<div class="muted">${escapeHtml(data.store.address)}</div>` : ''}
     ${data.store.phone ? `<div class="muted">Tel: ${escapeHtml(data.store.phone)}</div>` : ''}
+    ${data.fiscal?.businessName ? `<div><strong>${escapeHtml(data.fiscal.businessName)}</strong></div>` : ''}
+    ${data.fiscal?.pntn ? `<div class="muted">PNTN: ${escapeHtml(data.fiscal.pntn)}</div>` : ''}
     ${data.isReprint ? '<div class="reprint">*** REPRINT ***</div>' : ''}
+    ${testMark}
   </div>
 
   <div class="rule"></div>
@@ -120,13 +154,17 @@ export function receiptToHtml(data: ReceiptData): string {
   <table class="meta">
     <tr><td>Subtotal</td><td class="right">${money(data.rawSubtotal)}</td></tr>
     ${data.totalDiscount > 0 ? `<tr><td>Discount</td><td class="right">- ${money(data.totalDiscount)}</td></tr>` : ''}
-    ${data.tax > 0 ? `<tr><td>Tax</td><td class="right">${money(data.tax)}</td></tr>` : ''}
+    ${taxed || data.tax > 0 ? `<tr><td>${taxed ? taxLabel(Number(data.taxRate), !!data.taxInclusive) : 'Tax'}</td><td class="right">${money(data.tax)}</td></tr>` : ''}
     <tr class="total"><td>Total</td><td class="right">${money(data.total)}</td></tr>
-    ${data.paymentMethod ? `<tr><td>Payment</td><td class="right">${escapeHtml(data.paymentMethod)}</td></tr>` : ''}
+    ${
+      data.paymentMethod || data.fiscal
+        ? `<tr><td>Payment</td><td class="right">${escapeHtml(data.paymentMethod || paymentMethodLabel(data.fiscal?.paymentMethod))}</td></tr>`
+        : ''
+    }
   </table>
 
   <div class="rule"></div>
-
+${fiscalHtml}
   <footer class="center">
     <div><strong>** THANK YOU! **</strong></div>
     <div class="muted">Visit Again :)</div>

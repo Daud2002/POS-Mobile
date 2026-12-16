@@ -1,6 +1,8 @@
 import { formatCurrency } from '@/lib/currencies';
 import { receiptDate, timeLabel } from '@/lib/date';
+import { fiscalLines, taxLabel, type FiscalBlock } from '@/lib/fiscal';
 import { orderNumberLabel } from '@/lib/format';
+import { paymentMethodLabel } from '@/lib/payment';
 
 import { EscPosBuilder } from '../escpos/builder';
 import { PrinterProfile } from '../types';
@@ -68,6 +70,11 @@ export interface ReceiptData {
   /** Added on top of the discounted food on a delivery. Printed only when > 0. */
   deliveryCharge?: number;
   tax: number;
+  /** Set where the tax is reported to PRA; names the rate on the paper. */
+  taxRate?: number | null;
+  taxInclusive?: boolean;
+  /** The PRA invoice of this bill, with its QR code. */
+  fiscal?: FiscalBlock | null;
   total: number;
   paymentMethod?: string;
   /** The parts of a split payment, each printed on its own line under "Paid by". */
@@ -168,9 +175,14 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
   if (data.store.phone) builder.line(`Phone: ${data.store.phone}`);
   if (data.store.address) builder.wrapped(data.store.address);
 
+  const fiscal = data.fiscal ? fiscalLines(data.fiscal) : null;
+  if (data.fiscal?.businessName) builder.bold(true).wrapped(data.fiscal.businessName).bold(false);
+  if (data.fiscal?.pntn) builder.line(`PNTN: ${data.fiscal.pntn}`);
+
   if (data.isReprint) {
     builder.bold(true).line('*** REPRINT ***').bold(false);
   }
+  if (fiscal?.test) builder.bold(true).line(`*** ${fiscal.test} ***`).bold(false);
 
   builder.align('left');
   put(boxRule(frame, { edge: 'top' }));
@@ -283,9 +295,11 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
     writeSplit(builder, pad, frame, 'Delivery charges', money(Number(data.deliveryCharge)));
   }
 
-  // Tax is 0 on web (the 8% line is commented out) and is never printed there.
-  // Printing it only when non-zero keeps parity while supporting real tax.
-  if (data.tax > 0) {
+  // With a rate, it is the sales tax reported to PRA, and prints even at 0.
+  // Without one, only a general store's own tax, which is normally 0.
+  if (data.taxRate !== null && data.taxRate !== undefined) {
+    writeSplit(builder, pad, frame, taxLabel(data.taxRate, !!data.taxInclusive), money(data.tax));
+  } else if (data.tax > 0) {
     writeSplit(builder, pad, frame, 'Tax', money(data.tax));
   }
 
@@ -303,8 +317,29 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
   } else if (data.paymentMethod) {
     put(boxRule(frame));
     put(framed(frame, `Paid by: ${data.paymentMethod.toUpperCase()}`));
+  } else if (data.fiscal) {
+    // Not paid yet, but the tax above was charged for this way of paying.
+    put(boxRule(frame));
+    put(framed(frame, `Payment: ${paymentMethodLabel(data.fiscal.paymentMethod).toUpperCase()}`));
   }
   put(boxRule(frame, { edge: 'bottom' }));
+
+  // --- PRA invoice ----------------------------------------------------------
+  if (data.fiscal && fiscal) {
+    builder.newline().align('center');
+    builder.wrapped(fiscal.invoiceNo);
+    if (data.fiscal.number) {
+      builder.line('PRA Invoice No:').bold(true).line(data.fiscal.number).bold(false);
+    }
+    if (fiscal.pending) builder.bold(true).wrapped(fiscal.pending).bold(false);
+    if (data.fiscal.qr?.length) {
+      // The picture is already centred; some printers would shift it again.
+      builder.align('left').qr(data.fiscal.qr).align('center');
+      builder.line('Scan to verify with PRA');
+    }
+    if (fiscal.test) builder.bold(true).line(`*** ${fiscal.test} ***`).bold(false);
+    builder.align('left');
+  }
 
   // --- Footer ---------------------------------------------------------------
   // ":)" rather than a smiley glyph: CP437 has one at byte 1, but that is a
@@ -380,7 +415,12 @@ export function decodePrintable(bytes: Uint8Array): string {
       if (command === 0x76) {
         const widthBytes = (bytes[i + 4] ?? 0) | ((bytes[i + 5] ?? 0) << 8);
         const height = (bytes[i + 6] ?? 0) | ((bytes[i + 7] ?? 0) << 8);
-        out += '\u2500'.repeat(Math.round((widthBytes * 8) / 12)) + '\n';
+        // Tall ones are bands of a picture — the QR code — named once.
+        if (height > 12) {
+          if (!out.endsWith('[QR CODE]\n')) out += '[QR CODE]\n';
+        } else {
+          out += '\u2500'.repeat(Math.round((widthBytes * 8) / 12)) + '\n';
+        }
         i += 8 + widthBytes * height;
         continue;
       }

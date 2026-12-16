@@ -1,3 +1,5 @@
+import type { FiscalBlock } from '@/lib/fiscal';
+
 /**
  * DTOs mirroring the NestJS entities in Backend/src/entities.
  *
@@ -183,6 +185,16 @@ export interface RestaurantOrder {
   discountValue?: Decimal | null;
   /** Added on top of the discounted food. Always 0 unless orderType is delivery. */
   deliveryCharge?: Decimal;
+  /**
+   * Sales tax, at restaurants that report to PRA. `taxRate` is null (or absent
+   * from an older server) on every other order; `total` always includes it.
+   */
+  tax?: Decimal;
+  taxRate?: Decimal | null;
+  /** The menu prices already contained the tax. */
+  taxInclusive?: boolean;
+  /** The PRA invoice of this bill. Null when it has none. */
+  fiscal?: FiscalBlock | null;
   total: Decimal;
   paymentMethod?: PaymentMethod | null;
   /** How much of `total` arrived by each method; the whole total on one for a single method. */
@@ -230,6 +242,8 @@ export interface CreateRestaurantOrderPayload {
    * till prints from the response. Cashier/owner only; ignored on drafts.
    */
   printBill?: boolean;
+  /** Required with printBill at a restaurant that reports to PRA: the tax depends on it. */
+  paymentMethod?: string;
 }
 
 /** One line to strike off a live order. Omit `quantity` to remove the whole line. */
@@ -297,6 +311,8 @@ export interface RestaurantSalesReport {
   discountTotal: number;
   /** Collected on delivery orders in the window; already included in `revenue`. */
   deliveryChargeTotal: number;
+  /** Sales tax collected for PRA. Not part of `revenue`. Absent from an older server. */
+  taxTotal?: number;
   averageOrderValue: number;
   /** Lines sold with no cost price recorded — profit is overstated by these. */
   unknownCostLineCount: number;

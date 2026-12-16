@@ -50,7 +50,7 @@ export async function requestBluetoothPermissions(): Promise<PermissionResult> {
     return {
       granted: false,
       message: neverAskAgain
-        ? 'Bluetooth permission was permanently denied. Enable it in Settings › Apps › TapnTrade › Permissions.'
+        ? 'Bluetooth permission was permanently denied. Enable it in Settings › Apps › TapNtrade › Permissions.'
         : apiLevel >= 31
           ? 'Bluetooth permission is required to find and connect to your printer.'
           : 'Location permission is required — Android needs it to scan for Bluetooth devices on this version.',

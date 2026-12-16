@@ -120,7 +120,7 @@ export function receiptFromInvoice(params: {
 export function sampleReceipt(currency: string): ReceiptData {
   return {
     store: {
-      name: 'TapnTrade Demo Store',
+      name: 'TapNtrade Demo Store',
       address: '123 Main Street, Lahore',
       phone: '+92 300 1234567',
     },
@@ -194,7 +194,11 @@ export function receiptFromRestaurantOrder(params: {
     totalDiscount: toNumber(order.discount),
     // The server stores 0 on anything but a delivery; the guard is belt and braces.
     deliveryCharge: order.orderType === 'delivery' ? toNumber(order.deliveryCharge) : 0,
-    tax: 0,
+    // Only tax that was charged at a known rate: older orders never printed one.
+    tax: order.taxRate === null || order.taxRate === undefined ? 0 : toNumber(order.tax),
+    taxRate: order.taxRate === null || order.taxRate === undefined ? null : toNumber(order.taxRate),
+    taxInclusive: !!order.taxInclusive,
+    fiscal: order.fiscal ?? null,
     total: toNumber(order.total),
     // A bill printed BEFORE payment carries no "Paid by" line — nothing has
     // been paid. `paymentMethod` defaults to cash on every row, so the
