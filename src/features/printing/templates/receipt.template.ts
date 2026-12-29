@@ -1,6 +1,8 @@
 import { formatCurrency } from '@/lib/currencies';
 import { receiptDate, timeLabel } from '@/lib/date';
-import { fiscalLines, taxLabel, type FiscalBlock } from '@/lib/fiscal';
+import type { CounterReceiptFigures } from '@/api/types';
+import { COUNTER_RECEIPT_NOTE, counterPayableRows } from '@/lib/billPapers';
+import { fiscalLines, registeredNameToPrint, taxLabel, type FiscalBlock } from '@/lib/fiscal';
 import { orderNumberLabel } from '@/lib/format';
 import { paymentMethodLabel } from '@/lib/payment';
 
@@ -38,6 +40,12 @@ export interface ReceiptData {
     phone?: string;
   };
   invoiceNumber: string;
+  /**
+   * What "Order No:" prints, exactly as given: "ORD-0042" for a restaurant
+   * order with a running number. Left out, the digits of `invoiceNumber` are
+   * printed, as they always were.
+   */
+  orderNo?: string;
   /** Order creation time — not "now", so reprints show the original sale time. */
   date: Date;
   customerName?: string;
@@ -75,6 +83,13 @@ export interface ReceiptData {
   taxInclusive?: boolean;
   /** The PRA invoice of this bill, with its QR code. */
   fiscal?: FiscalBlock | null;
+  /**
+   * Set for a COUNTER RECEIPT: the slip that goes out while the order is
+   * still open. It prints the dishes, their prices and the amount without
+   * sales tax, then what that comes to in cash and by card where the two
+   * differ. No tax line, no payment and no PRA invoice are printed on it.
+   */
+  counter?: CounterReceiptFigures | null;
   total: number;
   paymentMethod?: string;
   /** The parts of a split payment, each printed on its own line under "Paid by". */
@@ -161,6 +176,8 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
   const put = (line: string) => builder.line(pad + line);
   const { cols, showRate } = itemColumns(frame);
   const money = (amount: number) => formatCurrency(amount, data.currency);
+  // A counter receipt is not a tax invoice, even for an order that has one.
+  const invoice = data.counter ? null : data.fiscal ?? null;
 
   builder.init();
 
@@ -175,11 +192,15 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
   if (data.store.phone) builder.line(`Phone: ${data.store.phone}`);
   if (data.store.address) builder.wrapped(data.store.address);
 
-  const fiscal = data.fiscal ? fiscalLines(data.fiscal) : null;
-  if (data.fiscal?.businessName) builder.bold(true).wrapped(data.fiscal.businessName).bold(false);
-  if (data.fiscal?.pntn) builder.line(`PNTN: ${data.fiscal.pntn}`);
+  // What "Order No:" says: ORD-0042, or an older order's number.
+  const orderNo = data.orderNo ?? orderNumberLabel(data.invoiceNumber).replace(/^#/, '');
+  const fiscal = invoice ? fiscalLines(invoice, orderNo) : null;
+  // The PRA-registered name, only where it is not the shop's name over again.
+  const registered = registeredNameToPrint(invoice?.businessName, data.store.name);
+  if (registered) builder.bold(true).wrapped(registered).bold(false);
+  if (invoice?.pntn) builder.line(`PNTN: ${invoice.pntn}`);
 
-  if (data.isReprint) {
+  if (data.isReprint && !data.counter) {
     builder.bold(true).line('*** REPRINT ***').bold(false);
   }
   if (fiscal?.test) builder.bold(true).line(`*** ${fiscal.test} ***`).bold(false);
@@ -199,8 +220,8 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
     pad,
     frame,
     'Order No: ',
-    orderNumberLabel(data.invoiceNumber).replace(/^#/, ''),
-    'Customer Copy',
+    orderNo,
+    data.counter ? 'Counter Receipt' : 'Customer Copy',
   );
   put(boxRule(frame));
 
@@ -295,6 +316,28 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
     writeSplit(builder, pad, frame, 'Delivery charges', money(Number(data.deliveryCharge)));
   }
 
+  if (data.counter) {
+    // No tax on this paper: the rate depends on how the customer pays, and
+    // they have not paid yet. Where it differs, both ways are spelled out.
+    put(boxRule(frame));
+    writeBig(builder, pad, frame, 'TOTAL', money(data.counter.total));
+    const payable = counterPayableRows(data.counter);
+    if (payable.length) {
+      put(boxRule(frame));
+      put(framed(frame, 'With sales tax:'));
+      for (const row of payable) writeSplit(builder, pad, frame, `  ${row.label}`, money(row.total));
+    }
+    put(boxRule(frame, { edge: 'bottom' }));
+
+    builder.newline().align('center');
+    builder.bold(true).line(COUNTER_RECEIPT_NOTE).bold(false);
+    builder.align('left');
+    builder.feed(profile.autoCut ? 3 : 5);
+    if (profile.autoCut) builder.cut();
+    // Nothing is paid yet, so the drawer stays shut.
+    return builder.build();
+  }
+
   // With a rate, it is the sales tax reported to PRA, and prints even at 0.
   // Without one, only a general store's own tax, which is normally 0.
   if (data.taxRate !== null && data.taxRate !== undefined) {
@@ -317,24 +360,25 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
   } else if (data.paymentMethod) {
     put(boxRule(frame));
     put(framed(frame, `Paid by: ${data.paymentMethod.toUpperCase()}`));
-  } else if (data.fiscal) {
+  } else if (invoice) {
     // Not paid yet, but the tax above was charged for this way of paying.
     put(boxRule(frame));
-    put(framed(frame, `Payment: ${paymentMethodLabel(data.fiscal.paymentMethod).toUpperCase()}`));
+    put(framed(frame, `Payment: ${paymentMethodLabel(invoice.paymentMethod).toUpperCase()}`));
   }
   put(boxRule(frame, { edge: 'bottom' }));
 
   // --- PRA invoice ----------------------------------------------------------
-  if (data.fiscal && fiscal) {
+  if (invoice && fiscal) {
     builder.newline().align('center');
-    builder.wrapped(fiscal.invoiceNo);
-    if (data.fiscal.number) {
-      builder.line('PRA Invoice No:').bold(true).line(data.fiscal.number).bold(false);
+    if (fiscal.billNo) builder.wrapped(fiscal.billNo);
+    if (invoice.number) {
+      builder.line(fiscal.numberLabel).bold(true).line(invoice.number).bold(false);
     }
     if (fiscal.pending) builder.bold(true).wrapped(fiscal.pending).bold(false);
-    if (data.fiscal.qr?.length) {
-      // The picture is already centred; some printers would shift it again.
-      builder.align('left').qr(data.fiscal.qr).align('center');
+    if (invoice.qr?.length) {
+      // PRA's logo with the code. The picture is already centred; some
+      // printers would shift it again.
+      builder.align('left').praMark(invoice.qr).align('center');
       builder.line('Scan to verify with PRA');
     }
     if (fiscal.test) builder.bold(true).line(`*** ${fiscal.test} ***`).bold(false);

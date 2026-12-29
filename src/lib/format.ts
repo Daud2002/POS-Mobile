@@ -31,8 +31,9 @@ export function initial(name?: string | null): string {
 /**
  * The display order number.
  *
- * `orderNumber` is `ORD-${Date.now()}`, and every screen shows only the numeric
- * half. Falls back to the whole string if the format ever changes.
+ * `orderNumber` is `ORD-` and eight digits (older orders: `ORD-<time>-<code>`),
+ * and every screen shows only the first run of digits. Falls back to the whole
+ * string if the format ever changes.
  */
 export function orderNumberLabel(orderNumber?: string | null): string {
   if (!orderNumber) return '—';

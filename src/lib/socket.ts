@@ -1,6 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import { apiClient } from '@/api/client';
 import { getSocketUrl } from '@/lib/apiBase';
+import { noteSignOutReason } from '@/lib/signOutNotice';
 
 export const RealtimeEvents = {
   orderCreated: 'order:created',
@@ -49,7 +50,9 @@ export function getSocket(): Socket {
   // Sign out at once rather than when the next request bounces. The socket is
   // dropped too, so the next sign-in on this device connects with its own
   // token instead of retrying the revoked one.
-  socket.on(RealtimeEvents.sessionRevoked, () => {
+  socket.on(RealtimeEvents.sessionRevoked, (reason?: { code?: string; message?: string }) => {
+    // A lapsed subscription comes with a reason for the sign-in screen.
+    noteSignOutReason(reason);
     disconnectSocket();
     apiClient.expireSession();
   });

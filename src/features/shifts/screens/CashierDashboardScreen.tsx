@@ -7,6 +7,7 @@ import { Banknote, CreditCard, Globe, HandCoins, Receipt, Wallet } from 'lucide-
 import { shiftsApi } from '@/api/services';
 import { queryKeys } from '@/api/queryKeys';
 import { useAuth } from '@/app/providers/AuthProvider';
+import { useShowSubscriptionNoticeOnFocus } from '@/lib/subscriptionNotice';
 import { Screen, SectionHeader } from '@/components/layout';
 import { SectionCard, KeyValueRow, StatCard } from '@/components/data';
 import { Text, EmptyState } from '@/components/ui';
@@ -53,6 +54,8 @@ const STATUS_LABEL: Record<string, string> = {
  * personally accountable for at the end of their shift.
  */
 export function CashierDashboardScreen() {
+  // A supervisor's first tab: opening it brings back a closed renewal notice.
+  useShowSubscriptionNoticeOnFocus();
   const theme = useTheme();
   const navigation = useNavigation<any>();
   const { user } = useAuth();

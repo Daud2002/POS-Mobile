@@ -15,7 +15,7 @@ import { SectionCard } from '@/components/data/SectionCard';
 import { StatCard } from '@/components/data/StatCard';
 import { StatRow } from '@/components/data/StatRow';
 import { StatusPill } from '@/components/data/StatusPill';
-import { SubscriptionBanner } from '@/components/data/SubscriptionBanner';
+import { useShowSubscriptionNoticeOnFocus } from '@/lib/subscriptionNotice';
 import { Screen } from '@/components/layout/Screen';
 import { Avatar } from '@/components/ui/Avatar';
 import { Divider } from '@/components/ui/Divider';
@@ -37,6 +37,8 @@ import { useDashboardData } from '../hooks/useDashboardData';
  * with share bars → recent orders.
  */
 export function DashboardScreen() {
+  // Opening the dashboard brings back a renewal notice closed elsewhere.
+  useShowSubscriptionNoticeOnFocus();
   const theme = useTheme();
   const { user, refresh: refreshProfile } = useAuth();
   const { format } = useStoreCurrency();
@@ -89,7 +91,6 @@ export function DashboardScreen() {
       </View>
 
       {/* Renewal warning: only once the subscription is within three days of lapsing. */}
-      <SubscriptionBanner style={{ marginBottom: theme.spacing.lg }} />
 
       {/* Hero: today's revenue ------------------------------------------ */}
       <View style={[{ borderRadius: theme.radius.xl }, theme.shadows.glow]}>

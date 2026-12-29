@@ -1,3 +1,5 @@
+import { composePraMark } from '@/lib/praLogo';
+
 import { Cmd, CodepageValue, concatBytes } from './commands';
 import { clampToWidth, encodeText, printedWidth } from './encoding';
 
@@ -119,6 +121,20 @@ export class EscPosBuilder {
     const dots = this.width * DOTS_PER_CELL;
     const scale = Math.max(3, Math.floor((dots * 0.39) / rows.length));
     this.chunks.push(...Cmd.qr(rows, dots, scale));
+    return this;
+  }
+
+  /**
+   * PRA's logo and the QR code as one picture, side by side: the logo on the
+   * left, in the size that suits the paper. The code is the size `qr()`
+   * prints it, with the same four modules of clear paper above and below.
+   */
+  praMark(rows: string[]): this {
+    const dots = this.width * DOTS_PER_CELL;
+    const scale = Math.max(3, Math.floor((dots * 0.39) / rows.length));
+    const quiet = Array<string>(scale * 4).fill('0'.repeat(dots));
+    const mark = composePraMark(rows, dots, scale);
+    this.chunks.push(...Cmd.bitmap([...quiet, ...mark.rows, ...quiet], dots));
     return this;
   }
 

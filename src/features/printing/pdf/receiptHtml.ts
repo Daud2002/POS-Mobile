@@ -1,6 +1,7 @@
 import { formatCurrency } from '@/lib/currencies';
 import { receiptDate, timeLabel } from '@/lib/date';
-import { fiscalLines, taxLabel } from '@/lib/fiscal';
+import { fiscalLines, registeredNameToPrint, taxLabel } from '@/lib/fiscal';
+import { PRA_LOGO_PNG_BASE64 } from '@/lib/praLogo';
 import { orderNumberLabel } from '@/lib/format';
 import { paymentMethodLabel } from '@/lib/payment';
 
@@ -59,17 +60,19 @@ export function receiptToHtml(data: ReceiptData): string {
     })
     .join('');
 
-  const fiscal = data.fiscal ? fiscalLines(data.fiscal) : null;
+  const orderNo = data.orderNo ?? orderNumberLabel(data.invoiceNumber);
+  const fiscal = data.fiscal ? fiscalLines(data.fiscal, orderNo) : null;
+  const registered = registeredNameToPrint(data.fiscal?.businessName, data.store.name);
   const testMark = fiscal?.test ? `<div class="reprint">*** ${fiscal.test} ***</div>` : '';
   const taxed = data.taxRate !== null && data.taxRate !== undefined;
   const fiscalHtml =
     data.fiscal && fiscal
       ? `
   <div class="center">
-    <div class="muted">${escapeHtml(fiscal.invoiceNo)}</div>
-    ${data.fiscal.number ? `<div>PRA Invoice No:<br><strong>${escapeHtml(data.fiscal.number)}</strong></div>` : ''}
+    ${fiscal.billNo ? `<div class="muted">${escapeHtml(fiscal.billNo)}</div>` : ''}
+    ${data.fiscal.number ? `<div>${escapeHtml(fiscal.numberLabel)}<br><strong>${escapeHtml(data.fiscal.number)}</strong></div>` : ''}
     ${fiscal.pending ? `<div><strong>${escapeHtml(fiscal.pending)}</strong></div>` : ''}
-    ${data.fiscal.qr?.length ? `${qrSvg(data.fiscal.qr)}<div class="muted">Scan to verify with PRA</div>` : ''}
+    ${data.fiscal.qr?.length ? `<div style="display:flex;align-items:center;justify-content:center;gap:10px"><img alt="Punjab Revenue Authority" width="124" src="data:image/png;base64,${PRA_LOGO_PNG_BASE64}" />${qrSvg(data.fiscal.qr)}</div><div class="muted">Scan to verify with PRA</div>` : ''}
     ${testMark}
   </div>
 
@@ -125,7 +128,7 @@ export function receiptToHtml(data: ReceiptData): string {
     <h1>${escapeHtml(data.store.name.toUpperCase())}</h1>
     ${data.store.address ? `<div class="muted">${escapeHtml(data.store.address)}</div>` : ''}
     ${data.store.phone ? `<div class="muted">Tel: ${escapeHtml(data.store.phone)}</div>` : ''}
-    ${data.fiscal?.businessName ? `<div><strong>${escapeHtml(data.fiscal.businessName)}</strong></div>` : ''}
+    ${registered ? `<div><strong>${escapeHtml(registered)}</strong></div>` : ''}
     ${data.fiscal?.pntn ? `<div class="muted">PNTN: ${escapeHtml(data.fiscal.pntn)}</div>` : ''}
     ${data.isReprint ? '<div class="reprint">*** REPRINT ***</div>' : ''}
     ${testMark}
@@ -134,7 +137,7 @@ export function receiptToHtml(data: ReceiptData): string {
   <div class="rule"></div>
 
   <table class="meta">
-    <tr><td>Invoice #</td><td class="right">${escapeHtml(orderNumberLabel(data.invoiceNumber))}</td></tr>
+    <tr><td>Invoice #</td><td class="right">${escapeHtml(orderNo)}</td></tr>
     <tr><td>Date</td><td class="right">${receiptDate(data.date)} ${timeLabel(data.date)}</td></tr>
     <tr><td>Customer</td><td class="right">${escapeHtml(data.customerName || 'Walk-in')}</td></tr>
     <tr><td>Dispatch by</td><td class="right">${escapeHtml(data.dispatchedBy)}</td></tr>

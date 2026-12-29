@@ -198,8 +198,8 @@ export function MyOrdersScreen() {
                         <BadgeCheck size={14} color={theme.colors.success} />
                         <Text variant="caption" style={{ flex: 1 }}>
                           The bill has been printed
-                          {order.billPrintedByName ? ` by ${order.billPrintedByName}` : ''}.
-                          Adding more will need it reprinted.
+                          {order.billPrintedByName ? ` by ${order.billPrintedByName}` : ''}, so this
+                          order cannot be changed. Start a new order once it is paid.
                         </Text>
                       </View>
                     )}
@@ -207,6 +207,8 @@ export function MyOrdersScreen() {
                     <Button
                       size="sm"
                       onPress={() => addItems(order)}
+                      // A printed bill cannot change; the server refuses it too.
+                      disabled={printed}
                       icon={<Plus size={16} color={theme.colors.primaryForeground} />}
                       label="Add items to this order"
                       style={{ marginTop: 4 }}

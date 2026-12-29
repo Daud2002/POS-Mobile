@@ -1,4 +1,4 @@
-import type { FiscalBlock } from '@/lib/fiscal';
+import type { FiscalBlock, FiscalState } from '@/lib/fiscal';
 
 /**
  * DTOs mirroring the NestJS entities in Backend/src/entities.
@@ -152,18 +152,21 @@ export interface RestaurantOrder {
   /** The cashier shift this payment landed in. */
   shiftId?: string | null;
   /**
-   * The bill has been printed and is waiting to be paid. Printing CLAIMS the
-   * order for that cashier: other tills stop seeing it until it is paid, or
-   * until a waiter adds a round (which releases the claim).
+   * The bill has been printed and is waiting to be paid. From then on the
+   * order is LOCKED: no dish, discount, charge or payment method can change.
+   * It claims nothing: every till still sees the order. (A counter receipt
+   * is not the bill and does not set this; it only moves `billPrintCount`.)
    */
   billPrinted?: boolean;
   billPrintedById?: string | null;
   billPrintedByName?: string | null;
   billPrintedAt?: string | null;
-  /** How many times the bill has been printed; the first print counts as 1. */
+  /** Priced papers printed for the order. The first bill does not count on top of one counter receipt. */
   billPrintCount?: number;
-  /** Prints after the first — what the owner's list flags. */
+  /** Extra copies beyond that — what the owner's list flags. */
   reprintCount?: number;
+  /** Only on the answer to a counter receipt: the figures that paper prints. */
+  counterReceipt?: CounterReceiptFigures;
   /** The directory customer, when one is linked (deliveries, credit sales). */
   customerId?: string | null;
   customerName?: string | null;
@@ -195,6 +198,8 @@ export interface RestaurantOrder {
   taxInclusive?: boolean;
   /** The PRA invoice of this bill. Null when it has none. */
   fiscal?: FiscalBlock | null;
+  /** Where the bill stands with PRA, cancelled orders included. */
+  fiscalState?: FiscalState | null;
   total: Decimal;
   paymentMethod?: PaymentMethod | null;
   /** How much of `total` arrived by each method; the whole total on one for a single method. */
@@ -286,8 +291,27 @@ export interface OrderEvent {
     };
     reprint?: boolean;
     printNumber?: number;
+    /** bill_printed: 'counter' for a counter receipt. Absent on the bill and its copies. */
+    paper?: 'counter';
     orderStatusAfter?: string;
   };
+}
+
+/** The till's money boxes: "absent = keep what is stored, null = clear it". */
+export interface BillFiguresBody {
+  discountType?: 'amount' | 'percent' | null;
+  discountValue?: number | null;
+  deliveryCharge?: number | null;
+}
+
+/** What a counter receipt says at the bottom. From POST …/counter-receipt. */
+export interface CounterReceiptFigures {
+  /** The amount without sales tax: dishes, less the discount, plus delivery. */
+  total: number;
+  /** What it comes to in cash, tax included. Null where no tax is charged. */
+  cash: { rate: number; tax: number; total: number } | null;
+  /** The same by card or online. */
+  digital: { rate: number; tax: number; total: number } | null;
 }
 
 export interface OrderHistory {

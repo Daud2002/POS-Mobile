@@ -1,5 +1,5 @@
 import { orderNumberLabel } from '@/lib/format';
-import { serviceLabel } from '@/lib/orderLabel';
+import { orderNumberOnPaper, serviceLabel } from '@/lib/orderLabel';
 
 import { wrapText } from '../escpos/builder';
 import { RasterBuilder } from '../escpos/raster';
@@ -117,7 +117,7 @@ function layoutKitchenTicket(
     pad,
     frame,
     'Order No: ',
-    data.orderSequence ? String(data.orderSequence) : orderNumberLabel(data.orderNumber),
+    orderNumberOnPaper(data, orderNumberLabel(data.orderNumber)),
     'Kitchen Copy',
   );
   put(boxRule(frame));

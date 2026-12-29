@@ -9,6 +9,8 @@ import {
   useState,
 } from 'react';
 
+import { AppState } from 'react-native';
+
 import { apiClient, ApiError } from '@/api/client';
 import { authApi } from '@/api/services';
 import { AppUser } from '@/api/types';
@@ -33,6 +35,9 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+/** How often a signed-in device re-reads its profile (see the effect in AuthProvider). */
+const PROFILE_RECHECK_MS = 5 * 60_000;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null);
@@ -179,6 +184,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // The 401 handler already clears the session if the token is dead.
     }
   }, [adopt]);
+
+  /**
+   * Re-reads the profile every few minutes and whenever the app comes back
+   * to the foreground. It keeps the renewal notice current after a payment,
+   * and signs out a device that is not making requests of its own once its
+   * store's subscription lapses: the server refuses, the refresh is refused
+   * too, and the unauthorized handler above clears the session.
+   */
+  const signedIn = !!user;
+  useEffect(() => {
+    if (!signedIn) return;
+    const recheck = async () => {
+      if (!apiClient.getToken()) return;
+      try {
+        const profile = await authApi.getProfile();
+        // Same profile, same object: screens keyed on `user` must not
+        // refetch every few minutes for nothing.
+        storage.setObject(StorageKey.authProfile, profile);
+        setUser((current) => (JSON.stringify(current) === JSON.stringify(profile) ? current : profile));
+      } catch {
+        // Unreachable keeps the session; a refused refresh already ended it.
+      }
+    };
+    const timer = setInterval(() => void recheck(), PROFILE_RECHECK_MS);
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void recheck();
+    });
+    return () => {
+      clearInterval(timer);
+      subscription.remove();
+    };
+  }, [signedIn]);
 
   const value = useMemo<AuthContextValue>(
     () => ({

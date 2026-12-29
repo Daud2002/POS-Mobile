@@ -13,6 +13,14 @@ export type SubscriptionAlertLevel = 'none' | 'warning' | 'critical';
 export const SUBSCRIPTION_WARNING_DAYS = 3;
 /** … and red from this many days before, through expiry and beyond. */
 export const SUBSCRIPTION_CRITICAL_DAYS = 1;
+/**
+ * Days a store keeps working after the day it is paid through: paid through
+ * 14 Dec, it is used all of 15 Dec and signed out from 16 Dec. The server
+ * enforces this; here it only words the banner.
+ */
+export const SUBSCRIPTION_GRACE_DAYS = 1;
+/** The server's `code` when it signs a lapsed store out or refuses its sign-in. */
+export const SUBSCRIPTION_EXPIRED_CODE = 'SUBSCRIPTION_EXPIRED';
 
 export interface SubscriptionAlert {
   level: SubscriptionAlertLevel;
@@ -73,11 +81,24 @@ export function formatExpiry(day: string | null | undefined): string {
   return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
 }
 
+/** The last day a store paid through `expiresAt` can still be used, as 'YYYY-MM-DD'. */
+export function lastUsableDay(expiresAt: string): string | null {
+  const date = parseIsoDay(expiresAt);
+  if (!date) return null;
+  const last = new Date(date.getFullYear(), date.getMonth(), date.getDate() + SUBSCRIPTION_GRACE_DAYS);
+  return `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, '0')}-${String(last.getDate()).padStart(2, '0')}`;
+}
+
 /** The sentence in the banner, or null when there is nothing to say. */
 export function subscriptionMessage(alert: SubscriptionAlert): string | null {
   if (alert.level === 'none' || alert.daysLeft === null) return null;
   const when = formatExpiry(alert.expiresAt);
   const renew = 'Please contact TapNtrade to renew.';
+  // The grace day: still working, but not for long.
+  if (alert.daysLeft < 0 && alert.daysLeft >= -SUBSCRIPTION_GRACE_DAYS && alert.expiresAt) {
+    const until = formatExpiry(lastUsableDay(alert.expiresAt));
+    return `Your subscription expired on ${when}. The store will be signed out after ${until}. ${renew}`;
+  }
   if (alert.daysLeft < 0) return `Your subscription expired on ${when}. ${renew}`;
   if (alert.daysLeft === 0) return `Your subscription expires today (${when}). ${renew}`;
   if (alert.daysLeft === 1) return `Your subscription expires tomorrow (${when}). ${renew}`;

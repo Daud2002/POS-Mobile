@@ -14,6 +14,8 @@ import { CONTENT_WIDTH, type ContentWidth } from '@/lib/responsive';
 import { Spacing } from '@/theme/layout';
 import { useTheme } from '@/theme/ThemeProvider';
 
+import { SubscriptionBanner } from '@/components/data/SubscriptionBanner';
+
 import { PageFade } from './PageFade';
 
 interface ScreenProps {
@@ -86,6 +88,15 @@ export function Screen({
       style={{ flex: 1, backgroundColor: theme.colors.background }}
     >
       <PageFade>
+        {/*
+          The renewal notice, on every screen for the owner and supervisors
+          (nothing for anyone else, or while paid up). Outside the scroll
+          area so it stays in view; the cross hides it until a dashboard is
+          opened again.
+        */}
+        <SubscriptionBanner
+          outerStyle={[{ paddingHorizontal: theme.spacing[padding], paddingTop: theme.spacing.md }, column]}
+        />
         {scrollable ? (
           <ScrollView
             ref={scrollRef}

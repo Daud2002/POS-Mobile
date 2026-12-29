@@ -185,10 +185,12 @@ export function writeBig(
  * a normal-height label beside it read as a small caption — but not double
  * width, which would cost the row ten columns it does not have.
  *
- * Degrades in steps rather than bursting the frame: the number drops to
- * normal size when it cannot fit doubled, and the three parts stack when even
- * that is too wide — a retail order's 13-digit number on 58mm paper hits
- * this. Emphasis is worth losing; the border is not.
+ * Degrades in steps rather than bursting the frame. A number too long to sit
+ * doubled beside the copy label ("ORD-0042" is) keeps its size and sends the
+ * label to a row of its own; only when it cannot fit doubled at all does it
+ * drop to normal size, and the three parts stack when even that is too wide —
+ * a retail order's 13-digit number on 58mm paper hits this. Emphasis is worth
+ * losing; the border is not.
  */
 export function writeOrderRow(
   builder: LineWriter,
@@ -206,6 +208,16 @@ export function writeOrderRow(
     builder.size(1, 2).text(label);
     builder.bold(true).size(2, 2).text(big).size(1, 1).bold(false);
     builder.line(' '.repeat(doubledGap) + right + ' ' + side);
+    return;
+  }
+  // The number still big, the copy label under it at the right edge.
+  const doubledFill = room - 1 - label.length - big.length * 2;
+  if (doubledFill >= 0) {
+    builder.text(pad + side + ' ');
+    builder.size(1, 2).text(label);
+    builder.bold(true).size(2, 2).text(big).size(1, 1).bold(false);
+    builder.line(' '.repeat(doubledFill) + side);
+    builder.line(pad + framedRight(width, right, side));
     return;
   }
   const gap = room - label.length - big.length - right.length - 2;

@@ -19,13 +19,15 @@ import { toNumber } from '@/lib/format';
 import {
   orderDestination, orderDisplayStatus, orderLabel, orderStatusLabel,
 } from '@/lib/orderLabel';
-import { fiscalPrintWarning } from '@/lib/fiscal';
+import { fiscalDraftCount, fiscalPrintWarning } from '@/lib/fiscal';
 import { paymentSummary } from '@/lib/payment';
 import { countsAsRevenue, isCreditOwing, isCreditSale } from '@/lib/creditSales';
 import { tint, useTheme } from '@/theme';
 import { ConnectionBanner } from '../components/ConnectionBanner';
 import { FiscalBanner } from '../components/FiscalBanner';
-import { PaymentMethodPicker } from '../components/FiscalBill';
+import { billPrintLabel } from '@/lib/billPapers';
+import { FiscalDrafts } from '../components/FiscalDrafts';
+import { FiscalStateText } from '../components/FiscalStateText';
 import { useFiscalStatus } from '../hooks/useFiscalStatus';
 
 const timeOf = (value: string) =>
@@ -74,9 +76,7 @@ function OrderHistory({ orderId, format }: { orderId: string; format: (n: number
             <View key={event.id} style={styles.historyPrint}>
               <Printer size={12} color={theme.colors.mutedForeground} />
               <Text variant="caption" color="mutedForeground" style={{ flex: 1 }}>
-                {event.payload?.reprint
-                  ? `Bill reprinted (#${event.payload.printNumber ?? '?'})`
-                  : 'Bill printed'}
+                {billPrintLabel(event.payload)}
                 {' · '}{event.actorName ?? 'Unknown'} · {timeOf(event.createdAt)}
                 {' · '}{format(toNumber(event.payload?.totals?.total))}
               </Text>
@@ -116,12 +116,15 @@ const FILTERS: ReadonlyArray<{
   // handed_over is still open: the food is out, but nobody has paid.
   { key: 'open', label: 'Open', statuses: 'requested,preparing,handed_over' },
   { key: 'ready', label: 'Ready to bill', statuses: 'handed_over', billPrinted: 'false' },
-  // The paper is out and the money is owed to a specific till.
+  // The bill is out, the order is locked, and the money is still owed.
   { key: 'printed', label: 'Bill printed', statuses: 'requested,preparing,handed_over', billPrinted: 'true' },
   { key: 'draft', label: 'Drafts', statuses: 'draft' },
   { key: 'completed', label: 'Completed', statuses: 'completed' },
   { key: 'cancelled', label: 'Cancelled', statuses: 'cancelled' },
 ];
+
+/** Not a filter on orders: the bills PRA has not confirmed, with what to do about them. */
+const PRA_DRAFTS = 'pra';
 
 export function RestaurantOrdersScreen() {
   const theme = useTheme();
@@ -137,16 +140,10 @@ export function RestaurantOrdersScreen() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [printingId, setPrintingId] = useState<string | null>(null);
 
-  /**
-   * Where bills are reported to PRA, the first print of a bill needs to know
-   * how the customer pays. Kept with the order it was chosen for, so it can
-   * never be applied to the next one that is opened.
-   */
   const { status: fiscal, refresh: refreshFiscal, retry: retryFiscal, retrying: retryingFiscal } = useFiscalStatus();
-  const [printMethod, setPrintMethod] = useState<{ orderId: string; method: string } | null>(null);
-  const methodFor = (order: RestaurantOrder) => (printMethod?.orderId === order.id ? printMethod.method : '');
-  const asksMethod = (order: RestaurantOrder) =>
-    fiscal.enabled && !order.billPrinted && !['draft', 'cancelled', 'completed'].includes(order.orderStatus);
+  const showDrafts = filter === PRA_DRAFTS && fiscal.enabled;
+  const draftCount = fiscalDraftCount(fiscal);
+  const needsPerson = toNumber(fiscal.unclear) + toNumber(fiscal.rejected) > 0;
 
   // The receipt header: name, address, phone.
   const storeQuery = useQuery({
@@ -156,25 +153,21 @@ export function RestaurantOrdersScreen() {
   });
 
   /**
-   * Prints the bill from the list — a reprint for a settled order (the
-   * customer wants their copy after paying), or the first print of a live
-   * one. An empty body keeps whatever discount and delivery charge the order
-   * already carries; on a settled order the server changes nothing but the
-   * print count.
+   * Prints another copy of a bill that is already out, with its PRA invoice:
+   * for a paid order (the customer wants their copy) or one billed and still
+   * unpaid. The server changes nothing but the print count. An order with no
+   * bill yet gets its first one at the till, where the payment method is asked.
    */
   const printBill = async (order: RestaurantOrder) => {
     setPrintingId(order.id);
     try {
-      const bill = await restaurantApi.printBill(
-        order.id,
-        asksMethod(order) ? { paymentMethod: methodFor(order) } : {},
-      );
+      const bill = await restaurantApi.printBill(order.id, {});
       const result = await printReceipt(
         receiptFromRestaurantOrder({
           order: bill,
           store: storeQuery.data,
           currency,
-          isReprint: !!order.billPrinted,
+          isReprint: true,
         }),
       );
       const warning = fiscalPrintWarning(bill);
@@ -182,7 +175,7 @@ export function RestaurantOrdersScreen() {
         toast.warning(warning);
         refreshFiscal();
       }
-      if (result.ok && !warning) toast.success(order.billPrinted ? 'Bill reprinted' : 'Bill printed');
+      if (result.ok && !warning) toast.success('Bill reprinted');
       else if (!result.ok) toast.error(result.error ?? 'Receipt printing failed');
       queryClient.invalidateQueries({ queryKey: ['restaurant'] });
     } catch (error: any) {
@@ -222,7 +215,8 @@ export function RestaurantOrdersScreen() {
 
   const refresh = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['restaurant'] });
-  }, [queryClient]);
+    if (fiscal.enabled) queryClient.invalidateQueries({ queryKey: ['fiscal'] });
+  }, [queryClient, fiscal.enabled]);
 
   const { connected } = useRealtime({
     events: [
@@ -270,16 +264,20 @@ export function RestaurantOrdersScreen() {
         <ConnectionBanner connected={connected} />
         <FiscalBanner status={fiscal} onRetry={retryFiscal} retrying={retryingFiscal} />
 
-        <Text variant="h2">Orders</Text>
+        <Text variant="h2">{showDrafts ? 'PRA drafts' : 'Orders'}</Text>
         <Text variant="caption" color="mutedForeground">
-          {total} orders · {format(settledTotal)} settled in what is loaded
+          {showDrafts
+            ? `${draftCount} bill${draftCount === 1 ? '' : 's'} not confirmed by PRA`
+            : `${total} orders · ${format(settledTotal)} settled in what is loaded`}
         </Text>
 
-        <SearchInput
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Search #, table, customer, waiter…"
-        />
+        {showDrafts ? null : (
+          <SearchInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search #, table, customer, waiter…"
+          />
+        )}
 
         <View style={styles.filterRow}>
           {FILTERS.map((f) => (
@@ -299,9 +297,32 @@ export function RestaurantOrdersScreen() {
               <Text variant="caption">{f.label}</Text>
             </Pressable>
           ))}
+          {fiscal.enabled ? (
+            <Pressable
+              onPress={() => setFilter(PRA_DRAFTS)}
+              style={[
+                styles.filterPill,
+                {
+                  borderRadius: theme.radius.full,
+                  borderColor: showDrafts
+                    ? theme.colors.primary
+                    : needsPerson
+                      ? theme.colors.destructive
+                      : theme.colors.border,
+                  backgroundColor: showDrafts ? tint(theme.colors.primary, 0.1) : 'transparent',
+                },
+              ]}
+            >
+              <Text variant="caption" style={needsPerson ? { color: theme.colors.destructive } : undefined}>
+                PRA drafts{draftCount > 0 ? ` (${draftCount})` : ''}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
 
-        {visible.length === 0 && !ordersQuery.isLoading ? (
+        {showDrafts ? (
+          <FiscalDrafts status={fiscal} format={format} />
+        ) : visible.length === 0 && !ordersQuery.isLoading ? (
           <EmptyState
             icon={<ClipboardList size={28} color={theme.colors.mutedForeground} />}
             title="No orders"
@@ -358,6 +379,7 @@ export function RestaurantOrdersScreen() {
                         Reprinted ×{toNumber(order.reprintCount)}
                       </Text>
                     ) : null}
+                    <FiscalStateText status={fiscal} order={order} />
                   </View>
                   <View style={{ alignItems: 'flex-end', gap: 2 }}>
                     <Text variant="bodySemibold">{format(toNumber(order.total))}</Text>
@@ -447,7 +469,7 @@ export function RestaurantOrdersScreen() {
                           color:
                             order.fiscal.status === 'issued'
                               ? theme.colors.mutedForeground
-                              : order.fiscal.status === 'rejected'
+                              : order.fiscal.status === 'rejected' || order.fiscal.status === 'unclear'
                                 ? theme.colors.destructive
                                 : theme.colors.warning,
                         }}
@@ -456,30 +478,22 @@ export function RestaurantOrdersScreen() {
                           ? `PRA invoice ${order.fiscal.number}${order.fiscal.environment === 'sandbox' ? ' (test)' : ''}`
                           : order.fiscal.status === 'rejected'
                             ? `PRA refused this invoice: ${order.fiscal.error || 'no reason given'}`
-                            : 'Waiting for its PRA number'}
+                            : order.fiscal.status === 'unclear'
+                              ? "PRA's answer was lost, so it may already have this bill. Check it under PRA drafts."
+                              : 'Waiting for its PRA number'}
                       </Text>
                     ) : null}
-                    {asksMethod(order) ? (
-                      <View style={{ marginTop: 6, gap: 4 }}>
-                        <Text variant="caption">Customer is paying by</Text>
-                        <PaymentMethodPicker
-                          value={methodFor(order)}
-                          onChange={(method) => setPrintMethod({ orderId: order.id, method })}
-                          disabled={printingId === order.id}
-                        />
-                      </View>
-                    ) : null}
-
-                    {/* Drafts have no bill yet and a cancelled order never will. */}
-                    {order.orderStatus !== 'draft' && order.orderStatus !== 'cancelled' ? (
+                    {/* A copy of a bill that is already out. The first print
+                        belongs to the till. */}
+                    {order.orderStatus === 'completed' || order.billPrinted ? (
                       <View style={{ marginTop: 6, gap: 4 }}>
                         <Button
                           variant="outline"
                           size="sm"
                           icon={<Printer size={16} color={theme.colors.foreground} />}
-                          label={order.billPrinted ? 'Reprint bill' : 'Print bill'}
+                          label="Reprint bill"
                           loading={printingId === order.id}
-                          disabled={!hasPrinter || printingId === order.id || (asksMethod(order) && !methodFor(order))}
+                          disabled={!hasPrinter || printingId === order.id}
                           onPress={() => void printBill(order)}
                         />
                         {!hasPrinter ? (
@@ -488,6 +502,10 @@ export function RestaurantOrdersScreen() {
                           </Text>
                         ) : null}
                       </View>
+                    ) : order.orderStatus !== 'draft' && order.orderStatus !== 'cancelled' ? (
+                      <Text variant="caption" color="mutedForeground" style={{ marginTop: 6 }}>
+                        No bill yet. It is printed at the till.
+                      </Text>
                     ) : null}
 
                     <OrderHistory orderId={order.id} format={format} />
@@ -498,7 +516,7 @@ export function RestaurantOrdersScreen() {
           })
         )}
 
-        {ordersQuery.hasNextPage && (
+        {!showDrafts && ordersQuery.hasNextPage && (
           <Button
             variant="outline"
             onPress={() => ordersQuery.fetchNextPage()}

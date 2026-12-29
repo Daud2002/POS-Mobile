@@ -52,6 +52,10 @@ describe('subscriptionAlert', () => {
     expect(subscriptionMessage(subscriptionAlert('2026-10-21', today))).toBe(
       'Your subscription expires today (21 Oct 2026). Please contact TapNtrade to renew.',
     );
+    // The grace day: paid through yesterday, still working today.
+    expect(subscriptionMessage(subscriptionAlert('2026-10-20', today))).toBe(
+      'Your subscription expired on 20 Oct 2026. The store will be signed out after 21 Oct 2026. Please contact TapNtrade to renew.',
+    );
     expect(subscriptionMessage(subscriptionAlert('2026-10-01', today))).toBe(
       'Your subscription expired on 1 Oct 2026. Please contact TapNtrade to renew.',
     );

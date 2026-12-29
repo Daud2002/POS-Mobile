@@ -32,6 +32,13 @@ export interface SheetProps {
   /** Disable when the body manages its own scrolling (e.g. a FlatList). */
   scrollable?: boolean;
   /**
+   * iOS only: called once the sheet is fully off screen. iOS puts up one
+   * sheet at a time, and one opened while another is still sliding away never
+   * appears, so a sheet that follows this one is opened from here. Android
+   * has no such limit and does not call it.
+   */
+  onDismissed?: () => void;
+  /**
    * How wide the dialog is on a TABLET: 'md' for a form or a picker, 'lg' for
    * a sheet that holds a grid (a menu to pick dishes from). A phone ignores
    * it — the sheet is always the width of the screen.
@@ -65,6 +72,7 @@ export function Sheet({
   maxHeightRatio = 0.9,
   scrollable = true,
   size = 'md',
+  onDismissed,
 }: SheetProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -79,6 +87,7 @@ export function Sheet({
       animationType={isTablet ? 'fade' : 'slide'}
       statusBarTranslucent
       onRequestClose={onClose}
+      onDismiss={onDismissed}
     >
       <View style={[styles.root, isTablet ? styles.rootDialog : null]}>
         {/* Tapping the scrim dismisses; the sheet itself sits below it. */}

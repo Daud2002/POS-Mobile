@@ -20,6 +20,7 @@ import { Text } from '@/components/ui/Text';
 import { serverLabel } from '@/lib/connection/qr';
 import { useConnection } from '@/lib/connection/useConnection';
 import { openWhatsApp } from '@/lib/contact';
+import { useSignOutNotice } from '@/lib/signOutNotice';
 import { PRIVACY_URL, openPage } from '@/lib/legal';
 import { useLayout } from '@/hooks/useLayout';
 import { CONTENT_WIDTH } from '@/lib/responsive';
@@ -49,6 +50,9 @@ export function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [needsStoreServer, setNeedsStoreServer] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  // Why this device was just signed out (a lapsed subscription).
+  const notice = useSignOutNotice((state) => state.message);
+  const clearNotice = useSignOutNotice((state) => state.clear);
 
   const openConnect = () => navigation.navigate('ConnectStoreServer');
   const clearError = () => {
@@ -63,6 +67,7 @@ export function LoginScreen() {
 
     setSubmitting(true);
     clearError();
+    clearNotice();
 
     const result = await login(email.trim(), password);
 
@@ -165,6 +170,10 @@ export function LoginScreen() {
               {error ? (
                 <Text variant="small" color="destructive">
                   {error}
+                </Text>
+              ) : notice ? (
+                <Text variant="small" color="destructive">
+                  You have been signed out. {notice}
                 </Text>
               ) : null}
 

@@ -1,4 +1,5 @@
 import { calculateOrderTotals } from '@/lib/orderMath';
+import { PRA_LOGO, PRA_LOGO_SMALL, composePraMark } from '@/lib/praLogo';
 
 import {
   buildReceipt,
@@ -391,14 +392,14 @@ describe('a PRA tax receipt', () => {
       const text = renderReceiptText(taxed, profile);
       for (const part of [
         'Snack Fuel Foods', 'PNTN: P1234567-8', 'Sales tax (16%)', 'Payment: CASH',
-        'PRA Invoice No:', '90000520261216010001', '[QR CODE]', 'Scan to verify with PRA',
+        'Invoice No:', '90000520261216010001', '[QR CODE]', 'Scan to verify with PRA',
       ]) {
         expect(text).toContain(part);
       }
       expect(text).not.toContain('TEST');
     });
 
-    it(`prints the QR code dot for dot on ${name}, centred and large enough to scan`, () => {
+    it(`prints PRA's logo and the QR code dot for dot on ${name}, the code large enough to scan`, () => {
       const bytes = buildReceipt(taxed, profile);
       // Stitch the raster bands back into one picture.
       const rows: Uint8Array[] = [];
@@ -413,18 +414,30 @@ describe('a PRA tax receipt', () => {
       const paper = profile.charsPerLine * 12;
       expect(widthBytes * 8).toBe(paper);
 
-      const scale = rows.length / (qr.length + 8);
-      expect(Number.isInteger(scale)).toBe(true);
-      expect(scale).toBeGreaterThanOrEqual(3);
-      const left = Math.floor((paper - qr.length * scale) / 2);
-      const dot = (x: number, y: number) => (rows[y][x >> 3] & (0x80 >> (x & 7)) ? '1' : '0');
-      // Read every module at its centre, and check its quiet zone is clear.
+      const scale = Math.max(3, Math.floor((paper * 0.39) / qr.length));
+      const mark = composePraMark(qr, paper, scale);
+      // Logo beside the code on both papers: the large one on wide paper, the small on narrow.
+      expect(mark.sideBySide).toBe(true);
+      expect(mark.logo.rows).toBe(paper === 576 ? PRA_LOGO.rows : PRA_LOGO_SMALL.rows);
+      // Four modules of clear paper above and below the picture.
+      const quiet = 4 * scale;
+      expect(rows).toHaveLength(mark.rows.length + quiet * 2);
+      for (let y = 0; y < quiet; y += 1) expect(rows[y].every((b) => b === 0)).toBe(true);
+      for (let y = rows.length - quiet; y < rows.length; y += 1) expect(rows[y].every((b) => b === 0)).toBe(true);
+
+      // Every dot on the paper is the dot of the composed picture: logo and code alike.
+      const printed = rows
+        .slice(quiet, rows.length - quiet)
+        .map((row) => Array.from({ length: paper }, (_v, x) => (row[x >> 3] & (0x80 >> (x & 7)) ? '1' : '0')).join(''));
+      expect(printed).toEqual(mark.rows);
+
+      // And in that picture: the code readable module by module, the logo whole.
       const read = qr.map((row, r) =>
-        [...row].map((_c, c) => dot(left + c * scale + (scale >> 1), (r + 4) * scale + (scale >> 1))).join(''),
+        [...row].map((_c, c) => printed[mark.qr.y + r * scale + (scale >> 1)][mark.qr.x + c * scale + (scale >> 1)]).join(''),
       );
       expect(read).toEqual(qr);
-      for (let y = 0; y < 4 * scale; y += 1) expect(rows[y].every((b) => b === 0)).toBe(true);
-      expect(left).toBeGreaterThanOrEqual(4 * scale);
+      expect(mark.logo.rows.map((row, r) => printed[mark.logo.y + r].slice(mark.logo.x, mark.logo.x + row.length))).toEqual(mark.logo.rows);
+      expect(mark.qr.x).toBeGreaterThanOrEqual(quiet);
     });
 
     it(`says so on ${name} when the PRA number has not arrived, and marks a test twice`, () => {
@@ -441,5 +454,147 @@ describe('a PRA tax receipt', () => {
   it('changes nothing on a bill without tax', () => {
     const plain = buildReceipt(receipt, profile80);
     expect(buildReceipt({ ...receipt, taxRate: null, taxInclusive: false, fiscal: null }, profile80)).toEqual(plain);
+  });
+});
+
+describe('a counter receipt', () => {
+  const counter = {
+    total: 460,
+    cash: { rate: 16, tax: 73.6, total: 533.6 },
+    digital: { rate: 5, tax: 23, total: 483 },
+  };
+  // Handed an order that already has a tax invoice and a payment, to prove none of it prints.
+  const slip: ReceiptData = {
+    ...receipt,
+    tax: 73.6,
+    taxRate: 16,
+    total: 533.6,
+    isReprint: true,
+    counter,
+    fiscal: {
+      status: 'issued',
+      environment: 'production',
+      number: '90000520261216010001',
+      usin: 'ORD-1',
+      pntn: 'P1234567-8',
+      businessName: 'Snack Fuel Foods',
+      paymentMethod: 'cash',
+      taxRate: 16,
+      error: null,
+      verifyUrl: 'https://x',
+      qr: ['101', '010', '101'],
+    },
+  };
+
+  for (const [name, profile] of [['58mm', profile58], ['80mm', profile80]] as const) {
+    it(`prints the amount without tax and both ways of paying on ${name}, inside a closed frame`, () => {
+      const text = renderReceiptText(slip, profile);
+      for (const part of [
+        'Counter Receipt', 'Coca Cola', 'TOTAL', 'Rs460.00', 'With sales tax:',
+        'Cash (16%)', 'Rs533.60', 'Card / online (5%)', 'Rs483.00', 'Not the final bill',
+      ]) {
+        expect(text).toContain(part);
+      }
+
+      const margin = frameMargin(profile.charsPerLine);
+      const framedRows = printedRows(buildReceipt(slip, profile)).filter((row) =>
+        FRAME_STARTS.includes(row.text.trimStart()[0]),
+      );
+      expect(framedRows.length).toBeGreaterThan(8);
+      for (const row of framedRows) {
+        expect(row.columns).toBe(profile.charsPerLine - margin);
+        expect(FRAME_ENDS).toContain(row.text[row.text.length - 1]);
+      }
+    });
+
+    it(`is not a tax invoice on ${name}, even for an order that has one`, () => {
+      const text = renderReceiptText(slip, profile);
+      for (const part of [
+        'Customer Copy', 'PAYABLE', 'Sales tax (16%)', 'Paid by', 'Payment:', 'PRA Invoice', 'PNTN',
+        'Snack Fuel Foods', '[QR CODE]', 'REPRINT', 'Thank you',
+      ]) {
+        expect(text).not.toContain(part);
+      }
+    });
+  }
+
+  it('shows one amount where no tax is charged, or the prices already include it', () => {
+    const untaxed = renderReceiptText({ ...receipt, counter: { total: 460, cash: null, digital: null } }, profile80);
+    expect(untaxed).toContain('TOTAL');
+    expect(untaxed).not.toContain('With sales tax');
+
+    const inside = { rate: 16, tax: 63.45, total: 460 };
+    const inclusive = renderReceiptText(
+      { ...receipt, counter: { total: 460, cash: inside, digital: { ...inside, rate: 5 } } },
+      profile80,
+    );
+    expect(inclusive).not.toContain('With sales tax');
+  });
+
+  it('never opens the cash drawer: nothing is paid yet', () => {
+    const drawer = { ...profile80, openCashDrawer: true };
+    const kick = (bytes: Uint8Array) => bytes.some((b, i) => b === 0x1b && bytes[i + 1] === 0x70);
+    expect(kick(buildReceipt(receipt, drawer))).toBe(true);
+    expect(kick(buildReceipt(slip, drawer))).toBe(false);
+  });
+});
+
+describe('a bill with a running order number', () => {
+  const bill: ReceiptData = {
+    ...receipt,
+    store: { ...receipt.store, name: 'Snack Fuel' },
+    invoiceNumber: '#42',
+    orderNo: 'ORD-0042',
+    paymentMethod: undefined,
+    tax: 73.6,
+    taxRate: 16,
+    total: 533.6,
+    fiscal: {
+      status: 'issued',
+      environment: 'production',
+      number: '90000520261216010001',
+      usin: 'ORD-0042',
+      pntn: 'I937182-3',
+      businessName: 'M/S Snack Fuel',
+      paymentMethod: 'cash',
+      taxRate: 16,
+      error: null,
+      verifyUrl: 'https://x',
+      qr: ['101', '010', '101'],
+    },
+  };
+
+  for (const [name, profile] of [['58mm', profile58], ['80mm', profile80]] as const) {
+    it(`prints the one number big, with the copy label under it, on ${name}`, () => {
+      const rows = printedRows(buildReceipt(bill, profile));
+      const at = rows.findIndex((row) => row.text.includes('Order No: ORD-0042'));
+      expect(at).toBeGreaterThan(-1);
+      // Double width: the eight characters of the number take sixteen columns.
+      expect(rows[at].columns).toBe(profile.charsPerLine - frameMargin(profile.charsPerLine));
+      expect(rows[at].text.length).toBe(rows[at].columns - 8);
+      expect(rows[at].text).not.toContain('Customer Copy');
+      expect(rows[at + 1].text).toContain('Customer Copy');
+    });
+  }
+
+  it('does not print that number again as the invoice number, nor the shop name twice', () => {
+    const text = renderReceiptText(bill, profile80);
+    // "Invoice No:" is PRA's number now; our own number is not printed a second time.
+    expect(text).not.toMatch(/(Invoice|Bill) No: ORD-0042/);
+    expect(text.split('ORD-0042')).toHaveLength(2);
+    expect(text).toContain('Invoice No:');
+    expect(text).not.toContain('PRA Invoice No');
+    expect(text).toContain('SNACK FUEL');
+    expect(text).not.toContain('M/S Snack Fuel');
+    expect(text).toContain('PNTN: I937182-3');
+  });
+
+  it('still prints an older order as it always did', () => {
+    const old: ReceiptData = { ...bill, orderNo: undefined, fiscal: { ...bill.fiscal!, usin: 'ORD-48213907', businessName: 'Mir Foods (Pvt) Ltd' } };
+    const text = renderReceiptText(old, profile80);
+    expect(text).toContain('Order No: 42');
+    expect(text).toContain('Bill No: ORD-48213907');
+    expect(text.split('Invoice No:')).toHaveLength(2);
+    expect(text).toContain('Mir Foods (Pvt) Ltd');
   });
 });

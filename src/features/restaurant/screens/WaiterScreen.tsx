@@ -345,8 +345,9 @@ export function WaiterScreen() {
         if (hasRemovals) await restaurantApi.removeItems(appendTo.id, toRemove);
         const verb = cart.length && hasRemovals ? 'Updated' : cart.length ? 'Added to' : 'Removed from';
         toast.success(
-          appendTo.billPrinted
-            ? `${verb} ${table} — the cashier will reprint the bill`
+          // A counter receipt may be out for this table; the cashier prints a new one.
+          toNumber(appendTo.billPrintCount) > 0
+            ? `${verb} ${table} — tell the cashier, its counter receipt is out of date`
             : `${verb} ${table}`,
         );
       } else if (editingDraft) {
@@ -706,7 +707,7 @@ export function WaiterScreen() {
             <Button
               onPress={() => submit(false)}
               loading={submitting}
-              disabled={!cart.length && !(appendTo && hasRemovals)}
+              disabled={(!cart.length && !(appendTo && hasRemovals)) || !!appendOrder?.billPrinted}
               icon={<Send size={16} color={theme.colors.primaryForeground} />}
               label={
                 appendTo
@@ -718,6 +719,12 @@ export function WaiterScreen() {
                   : needsKitchen ? 'Send to kitchen' : 'Place order'
               }
             />
+            {appendOrder?.billPrinted ? (
+              <Text variant="caption" style={{ color: theme.colors.warning }}>
+                The bill for this order has been printed, so it cannot be changed. Once it is paid, start a
+                new order for anything more.
+              </Text>
+            ) : null}
             {appendTo && hasRemovals && remainingCount === 0 && !cart.length && (
               <Text variant="caption" style={{ color: theme.colors.destructive }}>
                 That would leave nothing on the order — ask the cashier to cancel this order.

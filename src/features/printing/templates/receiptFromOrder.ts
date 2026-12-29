@@ -1,7 +1,7 @@
-import { AppUser, InvoiceData, Order, RestaurantOrder, Store } from '@/api/types';
+import { AppUser, CounterReceiptFigures, InvoiceData, Order, RestaurantOrder, Store } from '@/api/types';
 import { paymentLabel } from '@/constants/statuses';
-import { toNumber } from '@/lib/format';
-import { orderDestination, serviceLabel } from '@/lib/orderLabel';
+import { orderNumberLabel, toNumber } from '@/lib/format';
+import { orderDestination, orderNumberOnPaper, serviceLabel } from '@/lib/orderLabel';
 import { paymentParts } from '@/lib/payment';
 
 import { ReceiptData } from './receipt.template';
@@ -148,14 +148,21 @@ export function sampleReceipt(currency: string): ReceiptData {
  * Differs from receiptFromOrder in what identifies the sale: a restaurant
  * receipt is identified by its table and the waiter who served it, not by the
  * cashier who happened to ring it up.
+ *
+ * With `counter` it is the COUNTER RECEIPT instead: the same form, with the
+ * amount without sales tax in place of the payable, and no tax, payment or
+ * PRA invoice on it. `counter` is what POST …/counter-receipt returned.
  */
 export function receiptFromRestaurantOrder(params: {
   order: RestaurantOrder;
   store: Store | null | undefined;
   currency: string;
   isReprint?: boolean;
+  counter?: CounterReceiptFigures | null;
 }): ReceiptData {
   const { order, store, currency, isReprint } = params;
+  const counter = params.counter ?? null;
+  const paid = !counter && order.paymentStatus === 'paid';
 
   const items = (order.items ?? []).map((item) => ({
     name: item.productName ?? 'Item',
@@ -176,8 +183,9 @@ export function receiptFromRestaurantOrder(params: {
       address: store?.address,
       phone: store?.phone,
     },
-    // The customer-facing number is the per-store sequence, not the internal id.
+    // The customer-facing number: ORD-0042, or an older order's daily number.
     invoiceNumber: order.orderSequence ? `#${order.orderSequence}` : order.orderNumber,
+    orderNo: orderNumberOnPaper(order, orderNumberLabel(order.orderNumber)),
     date: new Date(order.createdAt),
     customerName: order.customerName ?? destination,
     // DINE-IN, PARCEL or DINE-IN + PARCEL, read off the lines — the same
@@ -198,18 +206,17 @@ export function receiptFromRestaurantOrder(params: {
     tax: order.taxRate === null || order.taxRate === undefined ? 0 : toNumber(order.tax),
     taxRate: order.taxRate === null || order.taxRate === undefined ? null : toNumber(order.taxRate),
     taxInclusive: !!order.taxInclusive,
-    fiscal: order.fiscal ?? null,
-    total: toNumber(order.total),
-    // A bill printed BEFORE payment carries no "Paid by" line — nothing has
+    // A counter receipt is not a tax invoice, even for an order that has one.
+    fiscal: counter ? null : order.fiscal ?? null,
+    counter,
+    total: counter ? counter.total : toNumber(order.total),
+    // A paper printed BEFORE payment carries no "Paid by" line — nothing has
     // been paid. `paymentMethod` defaults to cash on every row, so the
     // payment STATUS is what decides.
-    paymentMethod:
-      order.paymentStatus === 'paid' && order.paymentMethod
-        ? paymentLabel(order.paymentMethod)
-        : undefined,
+    paymentMethod: paid && order.paymentMethod ? paymentLabel(order.paymentMethod) : undefined,
     // A split payment prints each part under "Paid by".
     paymentParts:
-      order.paymentStatus === 'paid' && order.paymentMethod === 'partial'
+      paid && order.paymentMethod === 'partial'
         ? paymentParts(order).map((p) => ({ label: p.label, amount: p.amount }))
         : undefined,
     currency,

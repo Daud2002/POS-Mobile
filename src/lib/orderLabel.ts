@@ -1,17 +1,41 @@
 /**
- * How a restaurant order is shown to people: "#7", counting from 1 per store.
+ * Whether this is a restaurant's running order number: ORD-0001, ORD-0002, …
+ * and on past ORD-9999 to ORD-10000 (since 2026-12-29). Four to seven digits;
+ * the eight random digits of before, and the time-stamped numbers before
+ * those, are not. Mirrors `orderSequenceOf` on the server.
+ */
+export function isRunningOrderNumber(orderNumber?: string | null): boolean {
+  return /^ORD-\d{4,7}$/.test(orderNumber ?? '');
+}
+
+/**
+ * The order number as a receipt or ticket prints it after "Order No:".
+ * "ORD-0042" for a running number; for older orders the bare daily number,
+ * or `fallback` (the digits of the old internal number) when there is none.
+ */
+export function orderNumberOnPaper(
+  order: { orderSequence?: number | null; orderNumber?: string | null },
+  fallback: string,
+): string {
+  if (isRunningOrderNumber(order.orderNumber)) return order.orderNumber as string;
+  return order.orderSequence ? String(order.orderSequence) : fallback;
+}
+
+/**
+ * How a restaurant order is shown to people.
  *
- * `orderNumber` remains an internal, globally-unique `ORD-<ts>-<rand>` because
- * its column is uniquely indexed across every tenant — two restaurants both
- * having an order 1 is expected and would collide there.
+ * An order has ONE number now, "ORD-0042": it is what the staff call it by,
+ * what its bill prints, and what PRA files that bill under. Orders from
+ * before the running count keep the label they had: "#7", the daily number.
  */
 export function orderLabel(order: {
   orderSequence?: number | null;
   orderNumber?: string;
 }): string {
+  if (isRunningOrderNumber(order?.orderNumber)) return order.orderNumber as string;
   if (order?.orderSequence) return `#${order.orderSequence}`;
   // Restaurant rows created before per-store numbering, and general orders,
-  // fall back to the timestamp segment of the internal number.
+  // fall back to the digits of the internal number.
   return order?.orderNumber
     ? `#${order.orderNumber.split('-')[1] ?? order.orderNumber}`
     : '#—';
@@ -84,10 +108,11 @@ export function orderStatusLabel(status?: string | null): string {
  * The status an order is SHOWN with.
  *
  * "Bill printed" is not a member of the kitchen lifecycle on the server — a
- * takeaway is billed while the kitchen is still cooking it — but to the person
- * at the till it is the state that matters: the paper is out, the money is
- * owed, and the order is theirs. So a live order whose bill has been printed
- * displays as `bill_printed`, whatever the kitchen is doing.
+ * takeaway may be billed while the kitchen is still cooking it — but to the
+ * person at the till it is the state that matters: the bill is out, the order
+ * is locked, and the money is owed. So a live order whose bill has been
+ * printed displays as `bill_printed`, whatever the kitchen is doing. (A
+ * counter receipt is not the bill and does not change the status.)
  */
 export function orderDisplayStatus(order: {
   orderStatus?: string | null;

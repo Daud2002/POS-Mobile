@@ -2,6 +2,7 @@ import { REQUEST_TIMEOUT_MS } from '@/constants/config';
 import { getApiBaseUrl } from '@/lib/apiBase';
 import { tokenScopeFor } from '@/lib/connection/tokenScope';
 import { secureStorage } from '@/lib/secureStorage';
+import { noteSignOutReason } from '@/lib/signOutNotice';
 
 export class ApiError extends Error {
   constructor(
@@ -188,7 +189,11 @@ class ApiClient {
     if (response.status >= 500) {
       throw new ApiError('The server is not responding. Try again in a moment.', 0);
     }
-    if (!response.ok) return null;
+    if (!response.ok) {
+      // A lapsed subscription says so, and the sign-in screen repeats it.
+      noteSignOutReason(safeParse(await response.text().catch(() => '')) as Record<string, unknown> | null);
+      return null;
+    }
 
     const payload = safeParse(await response.text()) as {
       accessToken?: string;

@@ -27,7 +27,8 @@ import { tint, useTheme } from '@/theme';
 import type { RestaurantOrder } from '@/api/types';
 import { AmountReceived, SplitTipPicker } from './TipEntry';
 
-const METHODS = ['cash', 'card', 'online', 'partial'] as const;
+// One method for the whole bill: split payments left the till on 2026-12-23.
+const METHODS = ['cash', 'card', 'online'] as const;
 
 interface CollectCreditSheetProps {
   /** The credit order being paid; null keeps the sheet closed. */

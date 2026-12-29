@@ -21,7 +21,7 @@ import { useAuth } from '@/app/providers/AuthProvider';
 import { queryKeys } from '@/api/queryKeys';
 import { Columns, Screen } from '@/components/layout';
 import { SectionCard, StatCard, StatRow, KeyValueRow } from '@/components/data';
-import { SubscriptionBanner } from '@/components/data/SubscriptionBanner';
+import { useShowSubscriptionNoticeOnFocus } from '@/lib/subscriptionNotice';
 import { Text } from '@/components/ui';
 import { useStoreCurrency } from '@/hooks/useStoreCurrency';
 import { useRealtime } from '@/hooks/useRealtime';
@@ -43,6 +43,8 @@ function toneOf(value: number | null | undefined): Tone {
 }
 
 export function RestaurantDashboardScreen() {
+  // Opening the dashboard brings back a renewal notice closed elsewhere.
+  useShowSubscriptionNoticeOnFocus();
   const theme = useTheme();
   const navigation = useNavigation<any>();
   const { user, refresh: refreshProfile } = useAuth();
@@ -102,8 +104,6 @@ export function RestaurantDashboardScreen() {
     <Screen scrollable refreshing={reportQuery.isRefetching} onRefresh={refresh} width="page">
       <View style={{ gap: 14 }}>
         <Text variant="h2">Dashboard</Text>
-
-        <SubscriptionBanner />
 
         {/*
           The period filter. Horizontal scroll rather than wrapping: six pills

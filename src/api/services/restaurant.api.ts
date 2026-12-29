@@ -1,8 +1,9 @@
-import type { FiscalStatus } from '@/lib/fiscal';
+import type { FiscalDraft, FiscalSendResult, FiscalStatus } from '@/lib/fiscal';
 import type { SettleBody } from '@/lib/tips';
 
 import { apiClient, query } from '../client';
 import type {
+  BillFiguresBody,
   Paged,
   RestaurantTable,
   RestaurantOrder,
@@ -123,10 +124,12 @@ export const restaurantApi = {
   },
 
   /**
-   * Prints (or reprints) the bill: fixes the discount and delivery charge and
-   * claims the order for this cashier. Every money field is "absent = keep
-   * what is stored, null = clear it", so a bare reprint never wipes a
-   * discount the order was punched with.
+   * Prints the customer's bill. The FIRST print fixes the discount, the
+   * delivery charge and the tax, reports the bill to PRA and locks the order:
+   * nothing on it can change afterwards. Any later call is a plain copy; one
+   * that asks for another figure or payment method is refused. Every money
+   * field is "absent = keep what is stored, null = clear it", so `{}` is a
+   * copy and never wipes a discount the order was punched with.
    */
   printBill(
     id: string,
@@ -134,11 +137,23 @@ export const restaurantApi = {
       discountType?: 'amount' | 'percent' | null;
       discountValue?: number | null;
       deliveryCharge?: number | null;
-      /** How the customer will pay. Needed where tax depends on it; a plain reprint may leave it out. */
+      /** How the customer will pay. Needed where tax depends on it; a copy may leave it out. */
       paymentMethod?: string;
+      /** The total the cashier was shown. Sent with the first print, which cannot be undone. */
+      expectedTotal?: number;
     },
   ) {
     return apiClient.post<RestaurantOrder>(`/restaurant/orders/${id}/print-bill`, body);
+  },
+
+  /**
+   * A counter receipt: the slip that goes out while the order is still open.
+   * Fixes the discount and delivery charge in the boxes; no tax, nothing sent
+   * to PRA, and the order can still change. The answer is the order plus
+   * `counterReceipt`, the figures the paper prints.
+   */
+  counterReceipt(id: string, body: BillFiguresBody = {}) {
+    return apiClient.post<RestaurantOrder>(`/restaurant/orders/${id}/counter-receipt`, body);
   },
 
   /** Whether this restaurant reports to PRA, at what rates, and whether PRA is answering. */
@@ -146,9 +161,27 @@ export const restaurantApi = {
     return apiClient.get<FiscalStatus>('/restaurant/fiscal/status');
   },
 
-  /** Sends every unsent PRA invoice now, refused ones included. */
+  /** Sends every PRA invoice that certainly is not there yet, refused ones included. */
   retryFiscal() {
     return apiClient.post<FiscalStatus>('/restaurant/fiscal/retry', {});
+  },
+
+  /** Bills PRA has not confirmed, the ones that need a person first. */
+  fiscalDrafts(paging: { skip: number; take: number }) {
+    return apiClient.get<Paged<FiscalDraft>>(`/restaurant/fiscal/drafts${query(paging)}`);
+  },
+
+  /** Sends one bill now. `notAtPra`: somebody looked, and PRA does not have it. */
+  sendFiscalInvoice(id: string, notAtPra: boolean) {
+    return apiClient.post<FiscalSendResult>(
+      `/restaurant/fiscal/invoices/${id}/send`,
+      notAtPra ? { notAtPra } : {},
+    );
+  },
+
+  /** Somebody found the bill at PRA: this is the number it has there. */
+  confirmFiscalInvoice(id: string, number: string) {
+    return apiClient.post<FiscalStatus>(`/restaurant/fiscal/invoices/${id}/confirm`, { number });
   },
 
   /**

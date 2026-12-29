@@ -113,6 +113,30 @@ export const Cmd = {
     return bands;
   },
 
+  /**
+   * A picture given at the printer's own dots: one string of 0 and 1 per row,
+   * as wide as the paper. For PRA's logo beside the QR code, which have to be
+   * one picture to sit side by side. Sent in bands, as the QR code is.
+   */
+  bitmap(rows: string[], widthDots: number): Uint8Array[] {
+    const widthBytes = Math.ceil(widthDots / 8);
+    const bands: Uint8Array[] = [];
+    const perBand = 96;
+    for (let at = 0; at < rows.length; at += perBand) {
+      const part = rows.slice(at, at + perBand);
+      const out = new Uint8Array(8 + widthBytes * part.length);
+      out.set([GS, 0x76, 0x30, 0, widthBytes & 0xff, widthBytes >> 8, part.length & 0xff, part.length >> 8]);
+      part.forEach((row, r) => {
+        const base = 8 + r * widthBytes;
+        for (let x = 0; x < row.length && x < widthDots; x += 1) {
+          if (row[x] === '1') out[base + (x >> 3)] |= 0x80 >> (x & 7);
+        }
+      });
+      bands.push(out);
+    }
+    return bands;
+  },
+
   /** ESC 3 n — set line spacing to n dots (default is 30–34). */
   lineSpacing(dots: number): Uint8Array {
     return Uint8Array.from([ESC, 0x33, Math.max(0, Math.min(255, dots))]);

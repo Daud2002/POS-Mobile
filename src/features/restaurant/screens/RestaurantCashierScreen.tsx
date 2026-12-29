@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, Pressable, ScrollView } from 'react-native';
+import { View, StyleSheet, Pressable, ScrollView, Platform } from 'react-native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Printer, Receipt, Ban, Plus, Minus, BadgeCheck, Pencil, ChefHat, Undo2, NotebookPen,
@@ -9,7 +9,7 @@ import { restaurantApi, storesApi, productsApi, categoriesApi, shiftsApi } from 
 import { queryKeys } from '@/api/queryKeys';
 import { Columns, Screen } from '@/components/layout';
 import { useGrid } from '@/hooks/useLayout';
-import { Button, EmptyState, Input, SearchInput, Sheet, Text, useToast } from '@/components/ui';
+import { Button, ConfirmDialog, EmptyState, Input, SearchInput, Sheet, Text, useToast } from '@/components/ui';
 import { iconFor } from '@/constants/emojis';
 import { useStoreId } from '@/hooks/useStoreId';
 import { useStoreCurrency } from '@/hooks/useStoreCurrency';
@@ -32,16 +32,8 @@ import {
   parseDiscountInput,
   previewDiscount,
 } from '@/lib/discount';
-import {
-  EMPTY_SPLIT_TEXT,
-  SPLIT_METHODS,
-  isSplitBalanced,
-  parseSplit,
-  paymentMethodLabel,
-  splitRemaining,
-  type SplitMethod,
-  type SplitText,
-} from '@/lib/payment';
+import { NO_SLIPS, anySlip, methodsForPrintedBill, paperError, type Slips } from '@/lib/billPapers';
+import { paymentMethodLabel } from '@/lib/payment';
 import {
   isTipMethod,
   planSettlement,
@@ -49,23 +41,38 @@ import {
   tipWasDropped,
   type TipMethod,
 } from '@/lib/tips';
-import { fiscalPreview, fiscalPrintWarning, reprintReason } from '@/lib/fiscal';
+import { fiscalPreview, fiscalPrintWarning } from '@/lib/fiscal';
 import { effectiveRoleOf } from '@/lib/roles';
 import { usePrinter } from '@/features/printing/hooks/usePrinter';
 import { ShiftBar } from '@/features/shifts/components/ShiftBar';
 import { receiptFromRestaurantOrder } from '@/features/printing/templates/receiptFromOrder';
+import { kitchenTicketFromOrder } from '@/features/printing/templates/kitchenTicket.template';
 import { tint, useTheme } from '@/theme';
-import type { CreditCustomerChoice, Decimal, RestaurantOrder, RestaurantOrderItem } from '@/api/types';
+import type {
+  BillFiguresBody,
+  CounterReceiptFigures,
+  CreditCustomerChoice,
+  Decimal,
+  RestaurantOrder,
+  RestaurantOrderItem,
+} from '@/api/types';
 import { useAuth } from '@/app/providers/AuthProvider';
 import { ConnectionBanner } from '../components/ConnectionBanner';
 import { FiscalBanner } from '../components/FiscalBanner';
-import { FiscalTotals, PaymentMethodPicker } from '../components/FiscalBill';
+import { FiscalTotals, PaymentMethodPicker, SlipPicker } from '../components/FiscalBill';
 import { useFiscalStatus } from '../hooks/useFiscalStatus';
 import { CustomerSuggestions } from '../components/CustomerSuggestions';
 import { CreditCustomerPicker } from '../components/CreditCustomerPicker';
-import { AmountReceived, SplitTipPicker } from '../components/TipEntry';
+import { AmountReceived } from '../components/TipEntry';
 
-/** How the money can arrive. 'partial' opens the split editor. */
+/**
+ * The method a bill was printed for, when the till still offers it: a billed
+ * order opens on that method, because that is how it has to be paid.
+ */
+const oneMethod = (method?: string | null) => (method && method !== 'partial' && method !== 'check' ? method : '');
+
+/** The till takes one method for the whole bill; the planner still wants the split boxes. */
+const NO_SPLIT = { cash: 0, card: 0, online: 0 };
 
 type NewOrderType = 'takeaway' | 'delivery';
 
@@ -95,8 +102,8 @@ interface MenuProduct {
 /**
  * Open orders, most-ready first.
  *
- * A bill that is already printed is the one this cashier is mid-way through:
- * the customer is waiting with the paper. Then the handed-over orders, whose
+ * A bill that is already printed is the one a cashier is mid-way through:
+ * the customer is waiting to pay. Then the handed-over orders, whose
  * food is out. Sinking either below tickets the kitchen has not started is
  * backwards for the person holding the card machine.
  */
@@ -134,11 +141,21 @@ function bumpLine(prev: CartLine[], productId: string, delta: number): CartLine[
 /**
  * The till.
  *
- * A takeaway or delivery is BILLED AS IT IS PUNCHED: the cashier enters the
- * discount (and, on a delivery, the charge) alongside the dishes, and one
- * button sends it to the kitchen and prints the bill. The money is booked
- * only when the cashier marks it paid, once the kitchen has handed it over.
- * Printing does NOT claim the order: it stays in front of every till, with
+ * THREE STEPS, in this order (since 2026-12-29):
+ *
+ * 1. RECEIPTS. With "Kitchen receipt" or "Counter receipt" ticked the print
+ *    button prints those slips and the order stays open: nothing is paid,
+ *    nothing is reported to PRA, and the order can still be changed.
+ * 2. THE BILL. With neither ticked the button prints the customer's bill: the
+ *    tax is fixed for the payment method (cash unless the cashier says
+ *    otherwise) and PRA gets its invoice. From here the order is LOCKED: no
+ *    dish, discount, charge or payment method can change, which is the point:
+ *    PRA never has to be sent a credit for a bill that was edited later. Only
+ *    a copy can be printed.
+ * 3. MARK AS PAID. The money, and the tip where the owner records tips. The
+ *    order is closed, counted as revenue, and leaves the till.
+ *
+ * Neither paper claims the order: it stays in front of every till, with
  * "bill by …" showing whose paper is out, until somebody marks it paid — so a
  * second cashier can take the money when the first is busy or gone home.
  */
@@ -151,21 +168,21 @@ export function RestaurantCashierScreen() {
   const { user, refresh: refreshProfile } = useAuth();
   const { format, currency } = useStoreCurrency();
   const queryClient = useQueryClient();
-  const { printReceipt, hasPrinter } = usePrinter();
+  const { printReceipt, printKitchenTicket, hasPrinter } = usePrinter();
 
   const [selected, setSelected] = useState<RestaurantOrder | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const [discountText, setDiscountText] = useState('');
   const [deliveryChargeText, setDeliveryChargeText] = useState('');
+  /** How the customer pays. Cash until the cashier says otherwise; the tax on the bill follows it. */
   const [paymentMethod, setPaymentMethod] = useState<string>('cash');
-  /** The three boxes of a split payment, as typed. */
-  const [split, setSplit] = useState<SplitText>(EMPTY_SPLIT_TEXT);
   /**
-   * Tips, on stores that record them. "Amount received" for a single-method
-   * payment (blank = exactly the bill), and which part of a split the tip
-   * came by once its boxes add up to more than the bill.
+   * Tips, on stores that record them: "Amount received" (blank = exactly the
+   * bill). What is above the bill is the tip.
    */
   const [receivedText, setReceivedText] = useState('');
-  const [tipMethod, setTipMethod] = useState<TipMethod | null>(null);
+  /** Which slips the print button gives for the open order. Neither means its bill. */
+  const [slips, setSlips] = useState<Slips>(NO_SLIPS);
 
   /**
    * The owner's switches (shifts, which tips to record) ride on the profile,
@@ -183,7 +200,9 @@ export function RestaurantCashierScreen() {
   useEffect(() => {
     refreshProfileIfStale();
   }, [refreshProfileIfStale]);
+  /** A receipt or the bill is being printed. */
   const [printing, setPrinting] = useState(false);
+  /** "Mark as paid" is in flight. */
   const [settling, setSettling] = useState(false);
   /**
    * "Add to credit sales": the checkout sheet switches to a customer picker
@@ -206,11 +225,10 @@ export function RestaurantCashierScreen() {
   /** Which save button is running, for its spinner. */
   const [sendingToKitchen, setSendingToKitchen] = useState<boolean | null>(null);
   /**
-   * The lines changed AFTER the bill was printed, so the paper in the
-   * customer's hand is wrong. Saving an edit prints straight away, so this
-   * only stays set when that print failed — it keeps the Reprint button in
-   * front of the cashier. Cleared by the next print, or by moving to another
-   * order.
+   * The lines changed AFTER a counter receipt was printed, so the paper in
+   * the customer's hand is wrong. A reminder only: the bill is worked out
+   * afresh when it prints. Cleared by the next counter receipt, or by moving
+   * to another order.
    */
   const [billStale, setBillStale] = useState(false);
 
@@ -261,12 +279,17 @@ export function RestaurantCashierScreen() {
 
   /**
    * PRA reporting. Where it is on, the sales tax depends on how the customer
-   * pays, so the till asks BEFORE it prints — for a new order too. Both start
-   * unchosen: a default would be printed on tax invoices without anyone
-   * having asked the customer.
+   * pays. Cash is ticked to begin with (the owner's choice, 2026-12-28), so
+   * the till shows one total; the cashier changes it when the customer says
+   * card or online, before the bill prints.
    */
   const { status: fiscal, refresh: refreshFiscal, retry: retryFiscal, retrying: retryingFiscal } = useFiscalStatus();
-  const [composerMethod, setComposerMethod] = useState('');
+  const [composerMethod, setComposerMethod] = useState('cash');
+  /**
+   * The order just placed, to open once the new-order sheet is off screen,
+   * with the way of paying picked for it. See `openPlaced`.
+   */
+  const placed = useRef<{ order: RestaurantOrder; method: string } | null>(null);
 
   const ordersQuery = useQuery({
     queryKey: queryKeys.restaurantOrders('open'),
@@ -389,8 +412,16 @@ export function RestaurantCashierScreen() {
   const cartDiscount = previewDiscount(composerDiscount, cartSubtotal);
   const cartCharge = orderType === 'delivery' ? parseChargeInput(composerCharge) : 0;
   const cartTotal = orderTotal(cartSubtotal, cartDiscount, cartCharge, orderType);
-  /** Drinks alone never reach the kitchen, and the button should say so. */
+  /** Drinks alone never reach the kitchen, and the till should say so. */
   const cartNeedsKitchen = cart.some((l) => !l.skipKitchen);
+  const cartBill = {
+    lines: cart.map((l) => l.price * l.quantity),
+    discount: cartDiscount,
+    deliveryCharge: cartCharge,
+  };
+
+  /** Which payment methods the owner records tips for; all off on most stores. */
+  const tipPolicy = useMemo(() => tipPolicyOf(user), [user]);
 
   const resetComposer = () => {
     setComposerOpen(false);
@@ -401,13 +432,60 @@ export function RestaurantCashierScreen() {
     setCustomerField(null);
     setComposerDiscount('');
     setComposerCharge(String(DEFAULT_DELIVERY_CHARGE));
-    setComposerMethod('');
+    setComposerMethod('cash');
+  };
+
+  // ----------------------------------------------------------- the papers
+
+  /**
+   * Prints from the SERVER's numbers, never the local preview, so paper
+   * always matches what was stored. With `counter` it is the counter receipt.
+   */
+  const printPaper = async (order: RestaurantOrder, counter?: CounterReceiptFigures | null) => {
+    if (!hasPrinter) return;
+    const result = await printReceipt(
+      receiptFromRestaurantOrder({ order, store: storeQuery.data, currency, counter }),
+    );
+    if (!result.ok) toast.error(result.error ?? 'Receipt printing failed');
+  };
+
+  /** The till's own copy of the kitchen ticket: what the kitchen cooks, no prices. */
+  const printKitchenSlip = async (order: RestaurantOrder) => {
+    const ticket = kitchenTicketFromOrder(order as any);
+    if (!ticket.items.length) {
+      toast.info('Nothing on this order goes to the kitchen, so no kitchen receipt printed');
+      return;
+    }
+    if (!hasPrinter) return;
+    const result = await printKitchenTicket(ticket);
+    if (!result.ok) toast.error(result.error ?? 'Kitchen receipt printing failed');
   };
 
   /**
-   * Sends the order — with its discount and charge — and, unless it is a
-   * draft, has the server record the bill as printed so it can be printed
-   * here from the server's figures. A draft is saved quietly.
+   * Prints the ticked slips for an order that stays open, and returns the
+   * order as the server now has it. The kitchen receipt is this till's own
+   * copy and asks the server nothing. The counter receipt does: it fixes the
+   * discount and charge it shows, and is printed from what comes back. Throws
+   * when the server refuses.
+   */
+  const printSlips = async (
+    order: RestaurantOrder,
+    which: Slips,
+    figures: BillFiguresBody,
+  ): Promise<RestaurantOrder> => {
+    if (which.kitchen) await printKitchenSlip(order);
+    if (!which.counter) return order;
+    const slip = await restaurantApi.counterReceipt(order.id, figures);
+    await printPaper(slip, slip.counterReceipt);
+    return slip;
+  };
+
+  /**
+   * The new order's button only places the order: it is created with its
+   * discount and charge and goes to the kitchen. Nothing prints. The order
+   * then opens, where the cashier ticks a receipt to print or prints the
+   * customer's bill, exactly as for an order a waiter sent. A draft is saved
+   * quietly and stays in the list.
    */
   const createOrder = async (asDraft: boolean) => {
     if (!cart.length) {
@@ -418,6 +496,10 @@ export function RestaurantCashierScreen() {
       toast.error('A delivery order needs an address');
       return;
     }
+    // Captured now: the composer is cleared as soon as the order exists.
+    const method = composerMethod;
+    const toKitchen = cartNeedsKitchen;
+
     setCreating(true);
     try {
       const { discountType, discountValue } = parseDiscountInput(composerDiscount);
@@ -435,29 +517,24 @@ export function RestaurantCashierScreen() {
         discountType: discountType ?? undefined,
         discountValue: discountValue ?? undefined,
         deliveryCharge: orderType === 'delivery' ? parseChargeInput(composerCharge) : undefined,
-        printBill: !asDraft,
-        paymentMethod: fiscal.enabled && !asDraft ? composerMethod : undefined,
       });
-      toast.success(
-        asDraft
-          ? 'Draft saved'
-          : cartNeedsKitchen
-            ? 'Order sent to kitchen — printing the bill'
-            : 'Order placed — printing the bill',
-      );
-      const warning = asDraft ? null : fiscalPrintWarning(order);
-      if (warning) {
-        toast.warning(warning);
-        refreshFiscal();
-      }
       resetComposer();
       refresh();
-      if (!asDraft && hasPrinter) {
-        const result = await printReceipt(
-          receiptFromRestaurantOrder({ order, store: storeQuery.data, currency }),
-        );
-        if (!result.ok) toast.error(result.error ?? 'Receipt printing failed');
+
+      if (asDraft) {
+        toast.success('Draft saved');
+        return;
       }
+
+      // Straight on to its receipts and bill. iOS opens it once the new-order
+      // sheet has finished closing (the sheet's `onDismissed`).
+      placed.current = { order, method };
+      if (Platform.OS !== 'ios') openPlaced();
+      toast.success(
+        toKitchen
+          ? 'Order sent to the kitchen. Print its receipt or its bill here.'
+          : 'Order placed. Print its receipt or its bill here.',
+      );
     } catch (error: any) {
       toast.error(error?.message ?? 'Failed to create order');
       // PRA reporting may have just been switched on for this restaurant.
@@ -469,7 +546,14 @@ export function RestaurantCashierScreen() {
 
   // ------------------------------------------------------------- checkout
 
+  /** The bill is out: the order is locked, and only the payment is left. */
   const billPrinted = !!selected?.billPrinted;
+  /** A counter receipt went out, and the bill has not yet. */
+  const receiptOut = !billPrinted && toNumber(selected?.billPrintCount) > 0;
+  /** Some priced paper is in the customer's hand. */
+  const billWasPrinted = billPrinted || receiptOut;
+  /** Only the owner or a supervisor cancels once a paper is out (the server checks too). */
+  const mayCancel = !billWasPrinted || role === 'restaurant_owner' || role === 'supervisor';
   const isDelivery = selected?.orderType === 'delivery';
 
   /**
@@ -509,23 +593,10 @@ export function RestaurantCashierScreen() {
   const billTotal =
     fiscalPreview(fiscal, paymentMethod, taxableBill)?.total ??
     orderTotal(previewSubtotal, discountPreview, chargePreview, selected?.orderType);
-  /** What goes on credit. An unprinted one is reported to PRA as cash, whatever is picked. */
+  /** What goes on credit. A billed order owes its bill; an unbilled one is reported to PRA as cash. */
   const creditTotal = billPrinted
     ? toNumber(selected?.total)
     : fiscalPreview(fiscal, 'cash', taxableBill)?.total ?? billTotal;
-
-  /** Why the printed bill cannot be paid as it is. Always null without PRA reporting. */
-  const mustReprint = reprintReason(fiscal, selected, paymentMethod, billStale);
-  /** PRA reporting is on and nobody has said how this customer pays. */
-  const needsMethod = fiscal.enabled && !!selected && !paymentMethod;
-
-  /**
-   * The status arrives a moment after the screen does. An order opened in
-   * that moment carries the usual "cash", which nobody chose: ask for it.
-   */
-  useEffect(() => {
-    if (fiscal.enabled && selected) setPaymentMethod(selected.fiscal?.paymentMethod ?? '');
-  }, [fiscal.enabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasItemChanges = additions.length > 0 || Object.values(removals).some((q) => q > 0);
   const remainingCount = (selected?.items ?? []).reduce(
@@ -533,53 +604,49 @@ export function RestaurantCashierScreen() {
     0,
   );
 
+  const takesTip = isTipMethod(paymentMethod) && tipPolicy[paymentMethod];
+
+  /** A tick is on: the button prints receipts and the order stays open. */
+  const printsSlips = anySlip(slips);
+
   /**
-   * A split payment must account for every rupee before it can be taken —
-   * the server refuses one that does not balance, so the till says where the
-   * cashier stands as they type.
+   * How a printed bill may be paid. Where the restaurant reports to PRA the
+   * bill was taxed for one way of paying and cannot change, so the others are
+   * greyed out. Null while any way will do.
    */
-  const parsedSplit = useMemo(() => parseSplit(split), [split]);
+  const payableBy = methodsForPrintedBill(selected);
 
   /**
    * What the money is taken against: the PRINTED bill, which is the figure
-   * the server charges — not the live preview of the boxes above. A tip is
-   * "received minus the bill", so measuring it against a preview would turn a
-   * discount typed after printing into a tip nobody left.
+   * the server charges. A tip is "received minus the bill".
    */
   const payable = billPrinted ? toNumber(selected?.total) : billTotal;
-  const splitLeft = splitRemaining(payable, parsedSplit);
-  const splitBalanced = isSplitBalanced(payable, parsedSplit);
-  const isPartial = paymentMethod === 'partial';
 
-  /** Which payment methods the owner records tips for; all off on most stores. */
-  const tipPolicy = useMemo(() => tipPolicyOf(user), [user]);
-  const takesTip = !isPartial && isTipMethod(paymentMethod) && tipPolicy[paymentMethod];
-
-  /** The request as it stands, or the reason it cannot be sent yet. */
+  /** The payment as it stands, or the reason it cannot be taken yet. */
   const plan = planSettlement({
     total: payable,
     paymentMethod,
     policy: tipPolicy,
     receivedText,
-    split: parsedSplit,
-    tipMethod,
+    split: NO_SPLIT,
+    tipMethod: null,
   });
 
   /** A tip typed for one method must not ride along onto another. */
   const choosePaymentMethod = (method: string) => {
     setPaymentMethod(method);
     setReceivedText('');
-    setTipMethod(null);
   };
 
-  /** Drops whatever is still unallocated into one box. */
-  const fillRemaining = (method: SplitMethod) => {
-    if (splitLeft <= 0) return;
-    setSplit((s) => ({
-      ...s,
-      [method]: String(Math.round((parsedSplit[method] + splitLeft) * 100) / 100),
-    }));
-  };
+  /**
+   * Another till may print the bill while this one has the order open. The
+   * picker then follows the way it was printed, since that is the only way it
+   * can be paid now.
+   */
+  const printedFor = billPrinted ? oneMethod(selected?.fiscal?.paymentMethod) : '';
+  useEffect(() => {
+    if (printedFor && payableBy && !payableBy.includes(paymentMethod)) choosePaymentMethod(printedFor);
+  }, [printedFor]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const discardEdits = () => {
     setEditing(false);
@@ -596,33 +663,47 @@ export function RestaurantCashierScreen() {
     setDeliveryChargeText(
       order.orderType === 'delivery' ? String(toNumber(order.deliveryCharge)) : '',
     );
-    // A bill reported to PRA opens as it was printed; one not printed yet has
-    // to be asked. Everywhere else, cash is simply the usual answer.
-    setPaymentMethod(fiscal.enabled ? order.fiscal?.paymentMethod ?? '' : 'cash');
-    setSplit(EMPTY_SPLIT_TEXT);
+    // Cash, until the cashier says otherwise. A billed order opens the way
+    // its bill was printed, which is how it has to be paid.
+    setPaymentMethod(oneMethod(order.fiscal?.paymentMethod) || 'cash');
     setReceivedText('');
-    setTipMethod(null);
+    setSlips(NO_SLIPS);
     discardEdits();
     setBillStale(false);
     setCreditMode(false);
     setCreditChoice(null);
+  };
+
+  /**
+   * Opens the order the new-order sheet just placed, paying the way the
+   * cashier picked there. iOS cannot put up a sheet while another is still
+   * sliding away (the new one never appears), so there this waits for the
+   * new-order sheet to be gone; Android calls it at once.
+   */
+  const openPlaced = () => {
+    const next = placed.current;
+    placed.current = null;
+    if (!next) return;
+    openOrder(next.order);
+    setPaymentMethod(next.method);
   };
 
   const closeOrder = () => {
     setSelected(null);
     setDiscountText('');
     setDeliveryChargeText('');
-    setSplit(EMPTY_SPLIT_TEXT);
+    setPaymentMethod('cash');
     setReceivedText('');
-    setTipMethod(null);
+    setSlips(NO_SLIPS);
     discardEdits();
     setBillStale(false);
     setCreditMode(false);
     setCreditChoice(null);
   };
 
+  /** Dishes can be added and struck off until the bill is printed; never after. */
   const canEdit =
-    !!selected && selected.orderStatus !== 'draft' && !printing && !settling && !saving;
+    !!selected && selected.orderStatus !== 'draft' && !billPrinted && !printing && !settling && !saving;
 
   /** What the till sends the server for the money boxes as they stand. */
   const billFigures = (type: string | null | undefined) => {
@@ -636,50 +717,127 @@ export function RestaurantCashierScreen() {
     };
   };
 
-  const printPaper = async (order: RestaurantOrder) => {
-    // Print from the SERVER's numbers, never the local preview, so paper
-    // always matches what was stored.
-    if (!hasPrinter) return;
-    const result = await printReceipt(
-      receiptFromRestaurantOrder({ order, store: storeQuery.data, currency }),
-    );
-    if (!result.ok) toast.error(result.error ?? 'Receipt printing failed');
-  };
-
-  /**
-   * Prints, or reprints, `order`'s bill with the discount and charge as they
-   * stand in the boxes. The server fixes the figures and marks the order
-   * "bill printed" by this cashier; the paper is printed from what it
-   * returns. Throws when the server refuses.
-   */
-  const printOrderBill = async (order: RestaurantOrder) => {
-    const bill = await restaurantApi.printBill(order.id, {
-      ...billFigures(order.orderType),
-      ...(fiscal.enabled ? { paymentMethod } : {}),
-    });
-    await printPaper(bill);
-    const warning = fiscalPrintWarning(bill);
-    if (warning) {
-      toast.warning(warning);
-      refreshFiscal();
-    }
-    setSelected(bill);
-    setBillStale(false);
-    refresh();
-    return bill;
-  };
-
-  const printBill = async () => {
+  /** "Print receipt": the ticked slips of the open order. Nothing is billed or paid. */
+  const printTickedSlips = async () => {
     if (!selected) return;
     setPrinting(true);
     try {
-      await printOrderBill(selected);
-      toast.success(billPrinted ? 'Bill reprinted' : 'Bill printed — mark it paid once the money is in');
+      const updated = await printSlips(selected, slips, billFigures(selected.orderType));
+      if (slips.counter) {
+        setSelected(updated);
+        setBillStale(false);
+        refresh();
+      }
+      if (hasPrinter) toast.success('Receipt printed. Print the bill when the customer is ready to pay.');
+      else toast.warning('No printer is paired, so nothing came out on paper. Pair one in Settings › Printer.');
     } catch (error: any) {
-      toast.error(error?.message ?? 'Failed to print the bill');
+      toast.error(paperError(error, 'Failed to print the receipt'));
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  /**
+   * "Print bill": the customer's bill, with the discount and charge as they
+   * stand in the boxes and the tax for the chosen way of paying. The server
+   * fixes the figures, reports the bill to PRA and LOCKS the order; the paper
+   * is printed from what it returns. Nothing is paid yet.
+   *
+   * The total on screen goes along: this print cannot be undone, so the
+   * server refuses it when the order moved underneath this till.
+   */
+  const printBill = async () => {
+    if (!selected) return;
+    const order = selected;
+    setPrinting(true);
+    try {
+      const bill = await restaurantApi.printBill(order.id, {
+        ...billFigures(order.orderType),
+        ...(fiscal.enabled ? { paymentMethod } : {}),
+        expectedTotal: Math.round(billTotal * 100) / 100,
+      });
+      setSelected(bill);
+      setBillStale(false);
+      setSlips(NO_SLIPS);
+      refresh();
+      await printPaper(bill);
+      const warning = fiscalPrintWarning(bill);
+      if (warning) {
+        toast.warning(warning);
+        refreshFiscal();
+      } else {
+        toast.success('Bill printed. Mark it paid once the money is in.');
+      }
+    } catch (error: any) {
+      toast.error(paperError(error, 'Failed to print the bill'));
+      // PRA reporting may have just been switched on, or the order may have moved.
+      refreshFiscal();
+      refresh();
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  /** Another copy of a bill that is already out. Nothing changes but the print count. */
+  const reprintBill = async () => {
+    if (!selected) return;
+    setPrinting(true);
+    try {
+      const bill = await restaurantApi.printBill(selected.id, {});
+      setSelected(bill);
+      refresh();
+      await printPaper(bill);
+      const warning = fiscalPrintWarning(bill);
+      if (warning) {
+        toast.warning(warning);
+        refreshFiscal();
+      } else {
+        toast.success('Bill reprinted');
+      }
+    } catch (error: any) {
+      toast.error(error?.message ?? 'Failed to reprint the bill');
       refreshFiscal();
     } finally {
       setPrinting(false);
+    }
+  };
+
+  /**
+   * "Mark as paid": the money, and the tip with it. Charges exactly what was
+   * printed, closes the order and takes it off the till.
+   *
+   * Deliberately prints NOTHING. The customer already holds the bill, and a
+   * second slip at payment time is paper nobody asked for.
+   */
+  const markPaid = async () => {
+    if (!selected) return;
+    if (!plan.body) {
+      toast.error(plan.problem || 'This payment cannot be taken as entered');
+      return;
+    }
+    setSettling(true);
+    try {
+      const paid = await restaurantApi.settle(selected.id, plan.body);
+      // A store server older than this till drops the tip without a word. The
+      // bill is paid either way; only claim the tip when it was really stored.
+      const dropped = tipWasDropped(plan.body, paid);
+      if (dropped) {
+        toast.warning('Paid, but the tip was not recorded. This till’s server needs an update.');
+      }
+      const done = selected.tableName ? `Paid — ${selected.tableName} is now free` : 'Paid';
+      toast.success(
+        plan.tip > 0 && !dropped ? `${done} · tip ${format(plan.tip)} recorded` : done,
+      );
+      closeOrder();
+      refresh();
+    } catch (error: any) {
+      toast.error(error?.message ?? 'Failed to mark the order paid');
+      refreshFiscal();
+      // The owner may have just changed which tips are recorded: re-read the
+      // switches so the box matches what the server will accept.
+      if (plan.tip > 0) void refreshProfile();
+    } finally {
+      setSettling(false);
     }
   };
 
@@ -716,7 +874,8 @@ export function RestaurantCashierScreen() {
       return null;
     }
     const id = selected.id;
-    const wasPrinted = !!selected.billPrinted;
+    // A counter receipt is out: after this edit it no longer matches the order.
+    const wasPrinted = toNumber(selected.billPrintCount) > 0;
     const toAdd = additions.map((l) => ({
       productId: l.productId,
       quantity: l.quantity,
@@ -737,8 +896,7 @@ export function RestaurantCashierScreen() {
       }
       discardEdits();
       if (updated) setSelected(updated);
-      // A cashier's own edit keeps the "bill printed" marker, so the order
-      // still reads as printed — but the paper no longer matches it.
+      // The counter receipt in the customer's hand no longer matches.
       setBillStale(wasPrinted);
       refresh();
       return updated;
@@ -759,71 +917,22 @@ export function RestaurantCashierScreen() {
   };
 
   /**
-   * The two ways out of an edit, and both print the bill straight after —
-   * the customer's copy is wrong until they do.
+   * The two ways out of an edit. Both only save it: nothing prints by itself,
+   * because the next paper is the cashier's choice — a fresh counter receipt,
+   * or the bill once the customer is ready to pay.
    *
-   * "Send to kitchen & print bill" sends the change as a round (and a
+   * "Send to kitchen & update" sends the change as a round (and a
    * cancellation ticket for struck dishes still cooking), as a waiter's
-   * would. "Print bill & update" keeps it away from the kitchen altogether:
-   * the dishes are handed over from the counter, so no ticket prints.
+   * would. "Update order" keeps it away from the kitchen altogether: the
+   * dishes are handed over from the counter, so no ticket prints.
    */
-  const saveAndPrint = async (sendToKitchen: boolean) => {
+  const updateOrder = async (sendToKitchen: boolean) => {
     setSendingToKitchen(sendToKitchen);
     try {
       const updated = await saveEdits(sendToKitchen);
-      if (!updated) return;
-      setPrinting(true);
-      try {
-        await printOrderBill(updated);
-        toast.success(sendToKitchen ? 'Sent to the kitchen — bill printed' : 'Order updated — bill printed');
-      } catch (error: any) {
-        toast.error(
-          `Order updated, but the bill did not print — press Reprint.${error?.message ? ` ${error.message}` : ''}`,
-        );
-      } finally {
-        setPrinting(false);
-      }
+      if (updated) toast.success(sendToKitchen ? 'Order updated and sent to the kitchen' : 'Order updated');
     } finally {
       setSendingToKitchen(null);
-    }
-  };
-
-  /**
-   * Step two: the money. Charges exactly what was printed.
-   *
-   * Deliberately prints NOTHING. The customer already holds the bill — it
-   * came out when the order was punched, or on the last reprint — and a
-   * second slip at payment time is paper nobody asked for.
-   */
-  const markPaid = async () => {
-    if (!selected) return;
-    if (!plan.body) {
-      toast.error(plan.problem || 'This payment cannot be taken as entered');
-      return;
-    }
-    setSettling(true);
-    try {
-      const paid = await restaurantApi.settle(selected.id, plan.body);
-      // A store server older than this till drops the tip without a word. The
-      // bill is paid either way; only claim the tip when it was really stored.
-      const dropped = tipWasDropped(plan.body, paid);
-      if (dropped) {
-        toast.warning('Paid, but the tip was not recorded. This till’s server needs an update.');
-      }
-      const done = selected.tableName ? `Paid — ${selected.tableName} is now free` : 'Paid';
-      toast.success(
-        plan.tip > 0 && !dropped ? `${done} · tip ${format(plan.tip)} recorded` : done,
-      );
-      closeOrder();
-      refresh();
-    } catch (error: any) {
-      toast.error(error?.message ?? 'Failed to mark the order paid');
-      refreshFiscal();
-      // The owner may have just changed which tips are recorded: re-read the
-      // switches so the box matches what the server will accept.
-      if (plan.tip > 0) void refreshProfile();
-    } finally {
-      setSettling(false);
     }
   };
 
@@ -1007,7 +1116,10 @@ export function RestaurantCashierScreen() {
           <Text variant="h2">Cashier · {orders.length} open</Text>
           <Button
             size="sm"
-            onPress={() => setComposerOpen(true)}
+            onPress={() => {
+              placed.current = null;
+              setComposerOpen(true);
+            }}
             icon={<Plus size={16} color={theme.colors.primaryForeground} />}
             label="New order"
           />
@@ -1039,12 +1151,16 @@ export function RestaurantCashierScreen() {
                 <Text variant="bodySemibold" numberOfLines={1}>
                   {orderDestination(order)}
                   {order.customerName ? ` · ${order.customerName}` : ''}
-                  {/* This till already printed it — the customer is waiting
-                      with the paper. Otherwise, the kitchen being done is
-                      the cue to reach for it next. */}
+                  {/* The bill is out — the customer is waiting to pay. Short
+                      of that, a counter receipt; otherwise the kitchen being
+                      done is the cue to reach for it next. */}
                   {order.billPrinted ? (
                     <Text variant="caption" style={{ color: theme.colors.success }}>
                       {'  '}Bill printed
+                    </Text>
+                  ) : toNumber(order.billPrintCount) > 0 ? (
+                    <Text variant="caption" style={{ color: theme.colors.warning }}>
+                      {'  '}Receipt printed
                     </Text>
                   ) : order.orderStatus === 'handed_over' ? (
                     <Text variant="caption" style={{ color: theme.colors.success }}>
@@ -1104,23 +1220,24 @@ export function RestaurantCashierScreen() {
             ) : editing ? (
               /*
                 The cashier chooses whether the change goes to the kitchen.
-                Either way the bill prints straight after the save.
+                Both only save it; the next paper is printed from the buttons
+                that come back afterwards.
               */
               <View style={{ flex: 1, gap: theme.spacing.sm }}>
                 <Button
-                  onPress={() => saveAndPrint(true)}
+                  onPress={() => updateOrder(true)}
                   loading={sendingToKitchen === true}
-                  disabled={!hasItemChanges || tillBlocked || saving || printing || needsMethod}
+                  disabled={!hasItemChanges || tillBlocked || saving || printing}
                   icon={<ChefHat size={16} color={theme.colors.primaryForeground} />}
-                  label="Send to kitchen & print bill"
+                  label="Send to kitchen & update"
                 />
                 <Button
                   variant="outline"
-                  onPress={() => saveAndPrint(false)}
+                  onPress={() => updateOrder(false)}
                   loading={sendingToKitchen === false}
-                  disabled={!hasItemChanges || tillBlocked || saving || printing || needsMethod}
-                  icon={<Printer size={16} color={theme.colors.foreground} />}
-                  label="Print bill & update"
+                  disabled={!hasItemChanges || tillBlocked || saving || printing}
+                  icon={<Pencil size={16} color={theme.colors.foreground} />}
+                  label="Update order"
                 />
                 <Button
                   variant="outline"
@@ -1132,52 +1249,54 @@ export function RestaurantCashierScreen() {
               </View>
             ) : (
               /*
-                Print (or reprint) first — the customer gets the paper; then
-                Mark as paid, once the money is actually in the drawer. A
-                reprint after this till's own update is the primary action
-                again: the customer's copy is wrong until it happens.
+                Before the bill: one print button and two tick boxes. Ticked,
+                those receipts print and the order stays open; neither, the
+                customer's bill prints, which locks the order. After the
+                bill: a copy, and then Mark as paid once the money is in.
               */
               <View style={{ flex: 1, gap: theme.spacing.sm }}>
-                <Button
-                  variant={billPrinted && !billStale && !mustReprint ? 'outline' : 'primary'}
-                  onPress={printBill}
-                  loading={printing}
-                  disabled={settling || selected.orderStatus === 'draft' || tillBlocked || needsMethod}
-                  icon={
-                    <Printer
-                      size={16}
-                      color={
-                        billPrinted && !billStale && !mustReprint
-                          ? theme.colors.foreground
-                          : theme.colors.primaryForeground
-                      }
+                {billPrinted ? (
+                  <Button
+                    variant="outline"
+                    onPress={reprintBill}
+                    loading={printing}
+                    disabled={settling || tillBlocked}
+                    icon={<Printer size={16} color={theme.colors.foreground} />}
+                    label="Reprint bill"
+                  />
+                ) : (
+                  <>
+                    <SlipPicker
+                      value={slips}
+                      onChange={setSlips}
+                      disabled={printing || settling || selected.orderStatus === 'draft'}
                     />
-                  }
-                  label={
-                    mustReprint && paymentMethod
-                      ? `Reprint for ${paymentMethodLabel(paymentMethod)}`
-                      : billPrinted
-                        ? 'Reprint bill'
-                        : 'Print bill'
-                  }
-                />
-                <Button
-                  onPress={markPaid}
-                  loading={settling}
-                  disabled={
-                    printing ||
-                    !billPrinted ||
-                    // The paper says another tax than this payment would be charged.
-                    !!mustReprint ||
-                    // A split that does not add up, or less received than the bill.
-                    !plan.body ||
-                    // The server rejects this too; disabling here is only so the
-                    // cashier is told why before they try.
-                    shiftBlocked
-                  }
-                  icon={<BadgeCheck size={16} color={theme.colors.primaryForeground} />}
-                  label={plan.tip > 0 ? `Mark as paid · tip ${format(plan.tip)}` : 'Mark as paid'}
-                />
+                    <Button
+                      onPress={printsSlips ? printTickedSlips : printBill}
+                      loading={printing}
+                      disabled={settling || selected.orderStatus === 'draft' || tillBlocked}
+                      icon={<Printer size={16} color={theme.colors.primaryForeground} />}
+                      label={printsSlips ? 'Print receipt' : 'Print bill'}
+                    />
+                  </>
+                )}
+                {/* Not there until the bill is printed: nothing to pay against before that. */}
+                {billPrinted && (
+                  <Button
+                    onPress={markPaid}
+                    loading={settling}
+                    disabled={
+                      printing ||
+                      // Less received than the bill.
+                      !plan.body ||
+                      // The server rejects this too; disabling here is only so the
+                      // cashier is told why before they try.
+                      shiftBlocked
+                    }
+                    icon={<BadgeCheck size={16} color={theme.colors.primaryForeground} />}
+                    label={plan.tip > 0 ? `Mark as paid · tip ${format(plan.tip)}` : 'Mark as paid'}
+                  />
+                )}
                 {/*
                   The customer will pay later. Unlike Mark as paid this needs
                   no printed bill — an order can go on credit at any point
@@ -1204,12 +1323,18 @@ export function RestaurantCashierScreen() {
                   />
                   <Button
                     variant="outline"
-                    onPress={cancel}
-                    disabled={printing || settling || tillBlocked}
+                    onPress={() => setConfirmCancel(true)}
+                    disabled={printing || settling || tillBlocked || !mayCancel}
                     icon={<Ban size={16} color={theme.colors.destructive} />}
                     label="Cancel order"
                   />
                 </View>
+                {billWasPrinted && !mayCancel ? (
+                  <Text variant="caption" color="mutedForeground">
+                    {billPrinted ? 'The bill' : 'A receipt'} has been printed. Only the owner or a supervisor can cancel
+                    this order; otherwise take the payment, or put it on credit.
+                  </Text>
+                ) : null}
               </View>
             )
           ) : undefined
@@ -1220,24 +1345,8 @@ export function RestaurantCashierScreen() {
         )}
         {selected && !creditMode && (
           <>
-            {/* The paper is out of date: this till changed the lines after
-                printing it. Reprint before the customer pays. */}
-            {billPrinted && billStale && !editing && (
-              <View
-                style={[
-                  styles.notice,
-                  { backgroundColor: tint(theme.colors.warning, 0.12), borderRadius: theme.radius.md },
-                ]}
-              >
-                <Printer size={16} color={theme.colors.warning} />
-                <Text variant="caption" style={{ flex: 1 }}>
-                  Order updated since the bill was printed — reprint it so the customer's copy
-                  matches.
-                </Text>
-              </View>
-            )}
-            {/* The claim, spelled out: this bill is now this till's. */}
-            {billPrinted && !billStale && !editing && (
+            {/* The bill is out: the order is locked, and only the money is left. */}
+            {billPrinted && (
               <View
                 style={[
                   styles.notice,
@@ -1247,8 +1356,37 @@ export function RestaurantCashierScreen() {
                 <BadgeCheck size={16} color={theme.colors.success} />
                 <Text variant="caption" style={{ flex: 1 }}>
                   Bill printed
-                  {selected.billPrintedByName ? ` by ${selected.billPrintedByName}` : ''}. Mark it
-                  paid once the money is in.
+                  {selected.billPrintedByName ? ` by ${selected.billPrintedByName}` : ''}. It cannot
+                  be changed any more. Mark it paid once the money is in.
+                </Text>
+              </View>
+            )}
+            {/* A counter receipt is out, and this till changed the lines
+                since. The bill itself is worked out afresh. */}
+            {receiptOut && billStale && !editing && (
+              <View
+                style={[
+                  styles.notice,
+                  { backgroundColor: tint(theme.colors.warning, 0.12), borderRadius: theme.radius.md },
+                ]}
+              >
+                <Printer size={16} color={theme.colors.warning} />
+                <Text variant="caption" style={{ flex: 1 }}>
+                  Order updated since the counter receipt was printed. Print it again if the
+                  customer needs the new amount.
+                </Text>
+              </View>
+            )}
+            {receiptOut && !billStale && !editing && (
+              <View
+                style={[
+                  styles.notice,
+                  { backgroundColor: theme.colors.muted, borderRadius: theme.radius.md },
+                ]}
+              >
+                <Receipt size={16} color={theme.colors.mutedForeground} />
+                <Text variant="caption" style={{ flex: 1 }}>
+                  Counter receipt printed. Print the bill when the customer is ready to pay.
                 </Text>
               </View>
             )}
@@ -1263,7 +1401,7 @@ export function RestaurantCashierScreen() {
                 <Text variant="caption" style={{ flex: 1 }}>
                   Editing. Use − to strike lines off and pick dishes below to add them. Nothing
                   changes until you save: send the change to the kitchen, or keep it at the
-                  counter with "Print bill & update". The bill prints straight after either.
+                  counter with "Update order".
                 </Text>
               </View>
             )}
@@ -1362,33 +1500,39 @@ export function RestaurantCashierScreen() {
               )}
             </View>
 
-            {/* Asked before printing, because the tax on the paper depends on it. */}
-            {fiscal.enabled && selected.orderStatus !== 'draft' && (
+            {/* Cash unless the customer says otherwise. Where the restaurant
+                reports to PRA the tax above follows it, and once the bill is
+                printed it has to be paid that way. */}
+            {selected.orderStatus !== 'draft' && (
               <View style={{ gap: theme.spacing.sm }}>
-                <Text variant="caption">Customer is paying by</Text>
+                <Text variant="caption">{billPrinted ? 'Paid by' : 'Customer is paying by'}</Text>
                 <PaymentMethodPicker
                   value={paymentMethod}
                   onChange={choosePaymentMethod}
                   disabled={printing || settling || saving}
+                  allowed={payableBy}
                 />
-                {needsMethod ? (
-                  <Text variant="caption" style={{ color: theme.colors.warning }}>
-                    Choose how the customer is paying first. The sales tax on the bill depends on it.
+                {payableBy ? (
+                  <Text variant="caption" color="mutedForeground">
+                    The bill was printed for {paymentMethodLabel(printedFor).toLowerCase()}, so it is paid that way.
                   </Text>
-                ) : mustReprint ? (
-                  <Text variant="caption" style={{ color: theme.colors.warning }}>{mustReprint}</Text>
                 ) : null}
               </View>
             )}
 
+            {/* The figures of a printed bill stand: the boxes show them, and no more. */}
             <Input
               label="Discount"
               value={discountText}
               onChangeText={setDiscountText}
               placeholder="250 or 25%"
               autoCapitalize="none"
-              editable={selected.orderStatus !== 'draft'}
-              hint="Type 250 for a flat amount off, or 25% for a quarter off. Reprinting applies whatever is in the boxes."
+              editable={selected.orderStatus !== 'draft' && !billPrinted}
+              hint={
+                billPrinted
+                  ? undefined
+                  : 'Type 250 for a flat amount off, or 25% for a quarter off. The next receipt or bill applies whatever is in the boxes.'
+              }
             />
 
             {isDelivery && (
@@ -1398,7 +1542,8 @@ export function RestaurantCashierScreen() {
                 onChangeText={setDeliveryChargeText}
                 placeholder={String(DEFAULT_DELIVERY_CHARGE)}
                 keyboardType="decimal-pad"
-                hint="Added on top of the discounted order. Clear it for a free delivery."
+                editable={!billPrinted}
+                hint={billPrinted ? undefined : 'Added on top of the discounted order. Clear it for a free delivery.'}
               />
             )}
 
@@ -1411,111 +1556,20 @@ export function RestaurantCashierScreen() {
               </View>
             )}
 
-            {billPrinted && !editing && !mustReprint && (
-              <View style={{ gap: theme.spacing.sm }}>
-                {!fiscal.enabled && (
-                  <>
-                    <Text variant="caption">Paid by</Text>
-                    <PaymentMethodPicker value={paymentMethod} onChange={choosePaymentMethod} />
-                  </>
-                )}
-
-                {/*
-                  The owner records tips for this method: ask what was
-                  received. Blank means exactly the bill.
-                */}
-                {takesTip && (
-                  <AmountReceived
-                    total={payable}
-                    method={paymentMethod as TipMethod}
-                    value={receivedText}
-                    onChange={setReceivedText}
-                    money={format}
-                  />
-                )}
-
-                {/*
-                  A customer paying part by card and the rest in cash: the
-                  cashier types each part, and the bill is only taken once the
-                  parts add up. "Rest" drops whatever is left into that box,
-                  which is how most splits end — one exact figure on the card,
-                  the remainder in notes. Where tips are recorded the boxes
-                  may add up to MORE than the bill: the extra is the tip, and
-                  the cashier says how it came.
-                */}
-                {isPartial && (
-                  <View
-                    style={[
-                      styles.splitBox,
-                      { borderColor: theme.colors.border, borderRadius: theme.radius.md },
-                    ]}
-                  >
-                    {SPLIT_METHODS.map((method) => (
-                      <View key={method} style={styles.splitRow}>
-                        <Text variant="caption" color="mutedForeground" style={{ width: 52 }}>
-                          {paymentMethodLabel(method)}
-                        </Text>
-                        <Input
-                          containerStyle={{ flex: 1 }}
-                          keyboardType="decimal-pad"
-                          placeholder="0"
-                          value={split[method]}
-                          onChangeText={(text) => setSplit((s) => ({ ...s, [method]: text }))}
-                        />
-                        <Pressable
-                          onPress={() => fillRemaining(method)}
-                          disabled={splitLeft <= 0}
-                          hitSlop={8}
-                          style={{ opacity: splitLeft <= 0 ? 0.4 : 1 }}
-                        >
-                          <Text variant="caption" style={{ color: theme.colors.primary }}>
-                            Rest
-                          </Text>
-                        </Pressable>
-                      </View>
-                    ))}
-                    {plan.tip > 0 ? (
-                      <SplitTipPicker plan={plan} onPick={setTipMethod} money={format} />
-                    ) : (
-                      <View
-                        style={[
-                          styles.itemRow,
-                          { borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, paddingTop: theme.spacing.sm },
-                        ]}
-                      >
-                        <Text
-                          variant="caption"
-                          style={{
-                            color: splitBalanced
-                              ? theme.colors.success
-                              : splitLeft > 0
-                                ? theme.colors.warning
-                                : theme.colors.destructive,
-                          }}
-                        >
-                          {splitBalanced
-                            ? 'Adds up to the bill'
-                            : splitLeft > 0
-                              ? 'Still to allocate'
-                              : 'Over the bill by'}
-                        </Text>
-                        <Text
-                          variant="caption"
-                          style={{
-                            color: splitBalanced
-                              ? theme.colors.success
-                              : splitLeft > 0
-                                ? theme.colors.warning
-                                : theme.colors.destructive,
-                          }}
-                        >
-                          {splitBalanced ? format(payable) : format(Math.abs(splitLeft))}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-                )}
-              </View>
+            {/*
+              The owner records tips for this method: ask what was received,
+              now that the bill is out and the money is being taken. Blank
+              means exactly the bill.
+            */}
+            {billPrinted && takesTip && (
+              <AmountReceived
+                key={selected.id}
+                total={payable}
+                method={paymentMethod as TipMethod}
+                value={receivedText}
+                onChange={setReceivedText}
+                money={format}
+              />
             )}
 
             {selected.orderStatus === 'draft' && (
@@ -1525,24 +1579,26 @@ export function RestaurantCashierScreen() {
             )}
             {!billPrinted && selected.orderStatus !== 'draft' && !editing && (
               <Text variant="caption" color="mutedForeground">
-                Print the bill first, then mark it paid once the money is in.
-                {!hasPrinter ? ' No printer is paired, so the bill is recorded without paper.' : ''}
+                {printsSlips
+                  ? 'Print receipt prints the ticked receipts. The order stays open and can still be changed.'
+                  : 'After the bill is printed the order cannot be changed. Then mark it paid once the money is in.'}
+                {!hasPrinter ? ' No printer is paired, so nothing comes out on paper.' : ''}
               </Text>
             )}
+            {billPrinted && selected.tableName ? (
+              <Text variant="caption" color="mutedForeground">
+                Marking it paid frees {selected.tableName} for the next customer.
+              </Text>
+            ) : null}
             {tillBlocked ? (
               <Text variant="caption" style={{ color: theme.colors.warning }}>
                 Open your shift first — printing, editing, cancelling and taking payment are
                 all counted against your drawer.
               </Text>
-            ) : shiftBlocked && billPrinted ? (
+            ) : shiftBlocked ? (
               <Text variant="caption" style={{ color: theme.colors.warning }}>
                 Open your shift on the My Shift tab first — payments have to be counted
                 against a drawer.
-              </Text>
-            ) : null}
-            {selected.tableName && billPrinted && !editing ? (
-              <Text variant="caption" color="mutedForeground">
-                Marking it paid frees {selected.tableName} for the next customer.
               </Text>
             ) : null}
             {selected.orderStatus !== 'draft' && !editing ? (
@@ -1561,14 +1617,19 @@ export function RestaurantCashierScreen() {
         // A menu to pick from: the wide dialog on a tablet, for more dishes per row.
         size="lg"
         title={`New ${orderType} order`}
+        onDismissed={openPlaced}
         footer={
           <View style={{ flex: 1, gap: theme.spacing.sm }}>
+            {/*
+              Only places the order. Its receipts and its bill are printed
+              afterwards, from the order as it opens.
+            */}
             <Button
               onPress={() => createOrder(false)}
               loading={creating}
-              disabled={!cart.length || tillBlocked || (fiscal.enabled && !composerMethod)}
-              icon={<Printer size={16} color={theme.colors.primaryForeground} />}
-              label={cartNeedsKitchen ? 'Send to kitchen & print bill' : 'Place order & print bill'}
+              disabled={!cart.length || tillBlocked}
+              icon={<ChefHat size={16} color={theme.colors.primaryForeground} />}
+              label={cart.length > 0 && !cartNeedsKitchen ? 'Place order' : 'Send order to kitchen'}
             />
             <Button
               variant="outline"
@@ -1576,21 +1637,17 @@ export function RestaurantCashierScreen() {
               disabled={creating || !cart.length || tillBlocked}
               label="Save as draft"
             />
-            {tillBlocked && (
+            {tillBlocked ? (
               <Text variant="caption" style={{ color: theme.colors.warning }}>
                 Open your shift first — new orders are counted against your drawer.
               </Text>
-            )}
-            {fiscal.enabled && cart.length > 0 && !composerMethod && !tillBlocked && (
-              <Text variant="caption" style={{ color: theme.colors.warning }}>
-                Choose how the customer is paying first. The sales tax on the bill depends on it.
-              </Text>
-            )}
-            {cart.length > 0 && !cartNeedsKitchen && (
+            ) : cart.length > 0 ? (
               <Text variant="caption" color="mutedForeground">
-                Drinks only — nothing goes to the kitchen.
+                {cartNeedsKitchen
+                  ? 'The order goes to the kitchen and nothing prints yet. It then opens to print its receipt or its bill.'
+                  : 'Drinks only — nothing goes to the kitchen. The order opens to print its receipt or its bill.'}
               </Text>
-            )}
+            ) : null}
           </View>
         }
       >
@@ -1649,7 +1706,7 @@ export function RestaurantCashierScreen() {
               autoComplete="off"
             />
           )}
-          {/* The bill prints as the order is sent, so its figures are set here. */}
+          {/* The receipt or bill prints as the order is sent, so its figures are set here. */}
           <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
             <Input
               containerStyle={{ flex: 1 }}
@@ -1694,29 +1751,35 @@ export function RestaurantCashierScreen() {
               </View>
             )}
             {fiscal.enabled ? (
-              <>
-                <FiscalTotals
-                  status={fiscal}
-                  method={composerMethod}
-                  bill={{
-                    lines: cart.map((l) => l.price * l.quantity),
-                    discount: cartDiscount,
-                    deliveryCharge: cartCharge,
-                  }}
-                  format={format}
-                />
-                <Text variant="caption">Customer is paying by</Text>
-                <PaymentMethodPicker value={composerMethod} onChange={setComposerMethod} disabled={creating} />
-              </>
+              <FiscalTotals status={fiscal} method={composerMethod} bill={cartBill} format={format} />
             ) : (
               <View style={styles.itemRow}>
                 <Text variant="bodySemibold">Total</Text>
                 <Text variant="bodySemibold">{format(cartTotal)}</Text>
               </View>
             )}
+            {/* Cash unless the customer says otherwise. */}
+            <Text variant="caption">Customer is paying by</Text>
+            <PaymentMethodPicker value={composerMethod} onChange={setComposerMethod} disabled={creating} />
           </View>
         )}
       </Sheet>
+      <ConfirmDialog
+        open={confirmCancel}
+        title="Cancel this order?"
+        description={
+          selected?.fiscal
+            ? 'Its bill was reported to PRA, so its PRA invoice is cancelled too. The kitchen keeps any food already made, and the table is freed.'
+            : 'The kitchen keeps any food already made, and the table is freed.'
+        }
+        confirmLabel="Cancel order"
+        declineLabel="Keep"
+        onConfirm={async () => {
+          setConfirmCancel(false);
+          await cancel();
+        }}
+        onDecline={() => setConfirmCancel(false)}
+      />
     </Screen>
   );
 }
@@ -1730,8 +1793,6 @@ const styles = StyleSheet.create({
   totals: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12, gap: 4 },
   notice: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10 },
   pill: { flex: 1, borderWidth: 1, paddingVertical: 10, alignItems: 'center' },
-  splitBox: { borderWidth: 1, padding: 12, gap: 8 },
-  splitRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   categoryRow: { flexDirection: 'row', gap: 8 },
   categoryPill: { borderWidth: 1, paddingHorizontal: 12, paddingVertical: 6 },
