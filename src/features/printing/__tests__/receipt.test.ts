@@ -565,15 +565,16 @@ describe('a bill with a running order number', () => {
   };
 
   for (const [name, profile] of [['58mm', profile58], ['80mm', profile80]] as const) {
-    it(`prints the one number big, with the copy label under it, on ${name}`, () => {
+    it(`prints the one number big, without a label, on ${name}`, () => {
       const rows = printedRows(buildReceipt(bill, profile));
-      const at = rows.findIndex((row) => row.text.includes('Order No: ORD-0042'));
+      const at = rows.findIndex((row) => row.text.includes('ORD-0042'));
       expect(at).toBeGreaterThan(-1);
       // Double width: the eight characters of the number take sixteen columns.
       expect(rows[at].columns).toBe(profile.charsPerLine - frameMargin(profile.charsPerLine));
       expect(rows[at].text.length).toBe(rows[at].columns - 8);
-      expect(rows[at].text).not.toContain('Customer Copy');
-      expect(rows[at + 1].text).toContain('Customer Copy');
+      expect(rows.map((row) => row.text).join(' ')).not.toContain('Order No');
+      // Beside the number on wide paper, under it on narrow.
+      expect(rows[name === '80mm' ? at : at + 1].text).toContain('Customer Copy');
     });
   }
 

@@ -22,6 +22,15 @@ export function orderNumberOnPaper(
 }
 
 /**
+ * What stands before the order number on the customer bill and the counter
+ * receipt. Nothing for ORD-0042, which says what it is; an older order's
+ * bare number ("7") still needs its label. The kitchen ticket always has it.
+ */
+export function orderNoPrefix(orderNo: string): string {
+  return isRunningOrderNumber(orderNo) ? '' : 'Order No: ';
+}
+
+/**
  * How a restaurant order is shown to people.
  *
  * An order has ONE number now, "ORD-0042": it is what the staff call it by,

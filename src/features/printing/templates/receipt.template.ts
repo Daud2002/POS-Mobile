@@ -4,6 +4,7 @@ import type { CounterReceiptFigures } from '@/api/types';
 import { COUNTER_RECEIPT_NOTE, counterPayableRows } from '@/lib/billPapers';
 import { fiscalLines, registeredNameToPrint, taxLabel, type FiscalBlock } from '@/lib/fiscal';
 import { orderNumberLabel } from '@/lib/format';
+import { orderNoPrefix } from '@/lib/orderLabel';
 import { paymentMethodLabel } from '@/lib/payment';
 
 import { EscPosBuilder } from '../escpos/builder';
@@ -41,7 +42,7 @@ export interface ReceiptData {
   };
   invoiceNumber: string;
   /**
-   * What "Order No:" prints, exactly as given: "ORD-0042" for a restaurant
+   * The order number to print, exactly as given: "ORD-0042" for a restaurant
    * order with a running number. Left out, the digits of `invoiceNumber` are
    * printed, as they always were.
    */
@@ -192,7 +193,7 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
   if (data.store.phone) builder.line(`Phone: ${data.store.phone}`);
   if (data.store.address) builder.wrapped(data.store.address);
 
-  // What "Order No:" says: ORD-0042, or an older order's number.
+  // The order number at the top: ORD-0042, or an older order's number.
   const orderNo = data.orderNo ?? orderNumberLabel(data.invoiceNumber).replace(/^#/, '');
   const fiscal = invoice ? fiscalLines(invoice, orderNo) : null;
   // The PRA-registered name, only where it is not the shop's name over again.
@@ -219,7 +220,7 @@ export function buildReceipt(data: ReceiptData, profile: PrinterProfile): Uint8A
     builder,
     pad,
     frame,
-    'Order No: ',
+    orderNoPrefix(orderNo),
     orderNo,
     data.counter ? 'Counter Receipt' : 'Customer Copy',
   );
